@@ -1,5 +1,21 @@
-# Build outputs and caches
-/build/
+# Build outputs and caches. build/ holds scratch, logs and outputs; only its scripts,
+# the Unicode data the emoji list is generated from and the macOS test helpers are kept.
+/build/*
+!/build/Dockerfile
+!/build/check-linux.sh
+!/build/release.sh
+!/build/run.sh
+!/build/preview.sh
+!/build/unicode/
+!/build/step2/
+/build/step2/*
+!/build/step2/windows.swift
+!/build/step3/
+/build/step3/*
+!/build/step3/*.swift
+!/build/step6/
+/build/step6/*
+!/build/step6/*.swift
 /native/target/
 /native/dist/
 /android/build/
