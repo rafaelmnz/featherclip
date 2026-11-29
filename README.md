@@ -22,6 +22,50 @@ server in between. It runs on Linux, macOS and Android.
 |---|---|
 | ![Settings](docs/design/screens/settings-dark.png) | ![Devices](docs/design/screens/devices-light.png) |
 
+## Why it's different
+
+**Light on memory.** FeatherClip is native Rust with a Slint interface: no Electron, no
+web view, no Java runtime on the desktop. On macOS the whole app is 24 MB on disk, and
+after an hour of use with a full history it used 72 MB of memory and 0.4% CPU. The
+emoji and symbol pickers only draw the rows on screen, and large images are refused
+before decoding (about 12.5 megapixels at most), so a huge paste can't fill memory.
+
+**Easy on the battery.** Nothing polls in a tight loop while you're idle:
+- With no paired device there is no network traffic at all.
+- Paired devices find each other with a small encrypted beacon every 10 minutes, or
+  every minute only while a device is out of reach, and at once when your network changes.
+- Once one address answers, the other connection attempts stop.
+- Out-of-reach devices are checked every 5 minutes; the internet route shuts down 15
+  minutes after it was last needed.
+- On the desktop, the online-status timer only runs while the Devices page is open.
+- Android needs no wake locks; it runs a small connected-device service.
+
+**Syncs over the internet without a server or an account.** On the same network,
+devices talk directly over TCP. When they can't reach each other, the same encrypted
+channel is carried over [iroh](https://www.iroh.computer) (QUIC): it tries to punch a
+direct connection through both routers first and only falls back to a public relay when
+that fails. A relay passes encrypted bytes along. It never sees your clips or keys.
+There is no FeatherClip server, no cloud copy of your history, no sign-up and no
+telemetry. You can switch the internet route off in Settings.
+
+**Built for security.**
+- End-to-end encryption with the Noise protocol (`Noise_IK_25519_ChaChaPoly_BLAKE2s`).
+  Each device's key is pinned at pairing, so nobody can slip in later.
+- Pairing uses a short one-time code turned into a strong shared key with SPAKE2, so the
+  code can't be guessed offline. Codes expire after 30 seconds, failed tries slow down,
+  and pairing closes after 20 failed attempts.
+- Strict limits everywhere: handshake and transfer timeouts, connections per address
+  and per device, message sizes, and a bounded image decoder on every path.
+- Received files never overwrite an existing file, and partial downloads are private.
+- Link previews refuse private network addresses, so a link can't probe your router.
+  OCR language files are pinned by checksum.
+- Outbound requests carry a generic User-Agent and no personal data.
+- The code has had three independent security reviews: no critical or high-severity
+  issues. Every finding and its status is listed in [`REVIEW.md`](REVIEW.md) §6.
+  Still open, and listed there: the internet address of a device is stable, so the
+  relay operator could tell when it's online, and the history database on disk is not
+  encrypted (it relies on your disk encryption).
+
 ## Download
 
 Get the latest build from [Releases](../../releases):
