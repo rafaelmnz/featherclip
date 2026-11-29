@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="clipboard" path="clipboard/" />
+    <cache-path name="open" path="open/" />
+    <external-path name="downloads" path="Download/" />
+    <external-path name="documents" path="Documents/" />
+</paths>

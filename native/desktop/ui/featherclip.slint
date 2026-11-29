@@ -1,0 +1,2095 @@
+import { ScrollView, ListView, Slider } from "std-widgets.slint";
+import { Emoji, CharacterGroup } from "emoji.slint";
+export { Emoji, CharacterGroup }
+
+export enum Screen {
+    devices, device, add-device, pairing, settings, appearance, storage, files,
+    ocr, storage-directory, sync-port,
+    shortcuts, about, security, libraries, changelog,
+}
+export enum RowAction { none, open, toggle, command, number, slider, choice }
+export struct SettingRow {
+    label: string,
+    description: string,
+    icon: string,
+    tint: color,
+    action: RowAction,
+    target: Screen,
+    key: string,
+    checked: bool,
+    trailing: string,
+    number: int, minimum: int, maximum: int, step: int, unit: string,
+    choices: [string],
+}
+export struct SettingGroup { title: string, rows: [SettingRow] }
+export struct StatsRow { label: string, icon: string, tint: color, count: string, size: string }
+export struct OcrLanguageRow { code: string, name: string, available: bool }
+export struct ChangelogRelease { version: string, changes: [string] }
+export struct PeerRow { id: string, name: string, endpoint: string, online: bool, status: string, icon: string }
+export struct HistoryRow {
+    id: int, kind: string, title: string, detail: string, pinned: bool,
+    age: string, dimensions: string, metadata: string, preview: image, fingerprint: string,
+    link-title: string, link-description: string,
+}
+export struct DragGeometry {
+    x: length, y: length, width: length, height: length, grab-x: length, grab-y: length,
+}
+
+export global Palette {
+    in-out property <bool> dark: false;
+    // Google Material 3 Expressive Tonal Surface Ramp (Workspace / ChromeOS / Android 16)
+    out property <color> background: dark ? #131314 : #f8fafd;
+    out property <color> sidebar: dark ? #1e1f20 : #f0f4f9;
+    out property <color> surface: dark ? #1e1f20 : #ffffff;
+    out property <color> surface-container: dark ? #282a2c : #e9eef6;
+    out property <color> surface-high: dark ? #333537 : #dde3ea;
+    out property <color> state-hover: dark ? #ffffff10 : #1f1f1f0c;
+    out property <color> outline: dark ? #444746 : #c4c7c5;
+    out property <color> outline-subtle: dark ? #333537 : #e1e3e1;
+    out property <color> text: dark ? #e3e3e3 : #1f1f1f;
+    out property <color> muted: dark ? #c4c7c5 : #444746;
+
+    // Google Dynamic Primary & Container Tokens
+    out property <color> primary: dark ? #a8c7fa : #0b57d0;
+    out property <color> on-primary: dark ? #062e6f : #ffffff;
+    out property <color> selected: dark ? #004a77 : #c2e7ff;
+    out property <color> on-selected: dark ? #c2e7ff : #001d35;
+
+    // Google Core 4-Color Tonal Containers (Blue · Green · Yellow · Red)
+    out property <color> g-blue: dark ? #a8c7fa : #1a73e8;
+    out property <color> g-blue-bg: dark ? #0842a0 : #d3e3fd;
+    out property <color> g-blue-fg: dark ? #d3e3fd : #041e49;
+
+    out property <color> g-green: dark ? #6dd58c : #1e8e3e;
+    out property <color> g-green-bg: dark ? #0f5223 : #c4eed0;
+    out property <color> g-green-fg: dark ? #c4eed0 : #072711;
+
+    out property <color> g-yellow: dark ? #fdd663 : #e37400;
+    out property <color> g-yellow-bg: dark ? #593e00 : #fef0c7;
+    out property <color> g-yellow-fg: dark ? #fef0c7 : #3b2500;
+
+    out property <color> g-red: dark ? #f2b8b5 : #d93025;
+    out property <color> g-red-bg: dark ? #690d07 : #fce8e6;
+    out property <color> g-red-fg: dark ? #fce8e6 : #410e0b;
+}
+
+component Icon inherits Image {
+    in property <string> name;
+    in property <color> tint: Palette.muted;
+    image-fit: contain;
+    colorize: self.tint;
+    source:
+        name == "devices" ? @image-url("icons/devices.svg") :
+        name == "linux" ? @image-url("icons/linux.svg") :
+        name == "phone" ? @image-url("icons/phone.svg") :
+        name == "laptop" ? @image-url("icons/laptop.svg") :
+        name == "windows" ? @image-url("icons/windows.svg") :
+        name == "key" ? @image-url("icons/key.svg") :
+        name == "settings" ? @image-url("icons/settings.svg") :
+        name == "keyboard" ? @image-url("icons/keyboard.svg") :
+        name == "share" ? @image-url("icons/share.svg") :
+        name == "info" ? @image-url("icons/info.svg") :
+        name == "changelog" ? @image-url("icons/changelog.svg") :
+        name == "update" ? @image-url("icons/update.svg") :
+        name == "quit" ? @image-url("icons/quit.svg") :
+        name == "close" ? @image-url("icons/close.svg") :
+        name == "back" ? @image-url("icons/back.svg") :
+        name == "next" ? @image-url("icons/next.svg") :
+        name == "up" ? @image-url("icons/up.svg") :
+        name == "down" ? @image-url("icons/down.svg") :
+        name == "add" ? @image-url("icons/add.svg") :
+        name == "search" ? @image-url("icons/search.svg") :
+        name == "offline" ? @image-url("icons/offline.svg") :
+        name == "palette" ? @image-url("icons/palette.svg") :
+        name == "rocket" ? @image-url("icons/rocket.svg") :
+        name == "clipboard" ? @image-url("icons/clipboard.svg") :
+        name == "sync" ? @image-url("icons/sync.svg") :
+        name == "storage" ? @image-url("icons/storage.svg") :
+        name == "text" ? @image-url("icons/text.svg") :
+        name == "link" ? @image-url("icons/link.svg") :
+        name == "html" ? @image-url("icons/html.svg") :
+        name == "image" ? @image-url("icons/image.svg") :
+        name == "shield" ? @image-url("icons/shield.svg") :
+        name == "feather" ? @image-url("icons/feather.svg") :
+        name == "font" ? @image-url("icons/font.svg") :
+        name == "emoji" ? @image-url("icons/emoji.svg") :
+        name == "symbols" ? @image-url("icons/symbols.svg") :
+        name == "pin" ? @image-url("icons/pin.svg") :
+        name == "edit" ? @image-url("icons/edit.svg") :
+        name == "brand" ? @image-url("icons/brand.svg") :
+        name == "notifications" ? @image-url("icons/notifications.svg") :
+        name == "extension" ? @image-url("icons/extension.svg") :
+        name == "folder" || name == "file" ? @image-url("icons/folder.svg") :
+        name == "terminal" ? @image-url("icons/terminal.svg") :
+        name == "copy" ? @image-url("icons/copy.svg") :
+        name == "cut" ? @image-url("icons/cut.svg") :
+        name == "delete" ? @image-url("icons/delete.svg") :
+        name == "star" ? @image-url("icons/star.svg") :
+        name == "filter" ? @image-url("icons/filter.svg") :
+        @image-url("icons/info.svg");
+}
+
+component IconButton inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <string> icon;
+    in property <string> label;
+    in property <color> tint: Palette.text;
+    in property <bool> tonal: false;
+    callback clicked;
+    width: 36px;
+    height: 36px;
+    border-radius: self.height / 2;
+    out property <bool> hovered: target.has-hover;
+    background: target.pressed ? Palette.selected : self.hovered ? Palette.surface-high : (root.tonal ? Palette.surface-container : transparent);
+    animate background, opacity { duration: 150ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    opacity: root.enabled ? 1 : 0.36;
+    Icon { name: root.icon; tint: root.tint; width: 18px; height: 18px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+    target := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> selected;
+    in property <color> tint: Palette.muted;
+    callback clicked;
+    height: 40px;
+    border-radius: 20px;
+    background: selected ? Palette.selected : (tap.has-hover ? Palette.state-hover : transparent);
+    animate background { duration: 180ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 16px;
+        padding-right: 14px;
+        spacing: 12px;
+        Icon { name: root.icon; tint: root.selected ? Palette.on-selected : root.tint; width: 18px; height: 18px; }
+        Text {
+            text: root.label;
+            color: root.selected ? Palette.on-selected : (root.tint == Palette.muted ? Palette.text : root.tint);
+            animate color { duration: 160ms; easing: ease-out; }
+            font-size: 13.5px;
+            font-weight: root.selected ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    tap := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Authentic Google Material 3 Expressive Switch with expanding thumb + check glyph
+component SwitchDot inherits Rectangle {
+    in property <bool> checked;
+    width: 48px;
+    height: 28px;
+    border-radius: 14px;
+    border-width: checked ? 0px : 2px;
+    border-color: Palette.outline;
+    background: checked ? Palette.primary : Palette.surface-container;
+    animate background, border-color { duration: 180ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+    Rectangle {
+        x: root.checked ? 24px : 6px;
+        y: root.checked ? 4px : 7px;
+        width: root.checked ? 20px : 14px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.checked ? Palette.on-primary : Palette.outline;
+        animate x, y, width, height, background { duration: 200ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+        Text {
+            text: root.checked ? "✓" : "";
+            color: Palette.primary;
+            font-size: 12px; font-weight: 800;
+            width: parent.width; height: parent.height;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+}
+
+component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    in property <bool> flat;
+    in property <bool> danger;
+    callback clicked;
+    min-width: caption.preferred-width + 32px;
+    height: 36px;
+    border-radius: self.height / 2;
+    background: !enabled ? Palette.surface-high
+        : danger ? Palette.g-red
+        : primary ? (tap.pressed ? Palette.primary.darker(0.1) : Palette.primary)
+        : flat && !tap.has-hover ? transparent
+        : tap.has-hover ? Palette.surface-high
+        : Palette.selected;
+    animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    caption := Text {
+        text: root.label;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: !root.enabled ? Palette.muted
+            : root.danger ? #ffffff
+            : root.primary ? Palette.on-primary
+            : Palette.on-selected;
+        horizontal-alignment: center; vertical-alignment: center;
+        width: parent.width; height: parent.height;
+    }
+    tap := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component StepperButton inherits Rectangle {
+    in property <string> symbol;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 32px; height: 32px; border-radius: 16px;
+    background: !enabled ? transparent : tap.pressed ? Palette.selected : tap.has-hover ? Palette.surface-high : Palette.surface-container;
+    animate background { duration: 140ms; easing: ease-out; }
+    opacity: enabled ? 1 : 0.36;
+    accessible-role: button;
+    accessible-label: symbol;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    Text {
+        text: root.symbol;
+        color: Palette.primary;
+        font-size: 16px; font-weight: 700;
+        horizontal-alignment: center; vertical-alignment: center;
+        width: parent.width; height: parent.height;
+    }
+    tap := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component DialogField inherits Rectangle {
+    in-out property <string> text <=> field.text;
+    in property <string> label;
+    in property <string> placeholder;
+    in property <InputType> input-type;
+    in property <bool> enabled: true;
+    callback accepted;
+    forward-focus: field;
+    height: 48px; border-radius: 14px;
+    border-width: field.has-focus ? 2px : 1px;
+    background: field.has-focus ? Palette.surface : Palette.surface-container;
+    border-color: field.has-focus ? Palette.primary : Palette.outline;
+    animate border-color, background { duration: 160ms; easing: ease-out; }
+    Text {
+        x: 16px; width: parent.width - 32px; height: parent.height;
+        text: field.text == "" ? root.placeholder : "";
+        color: Palette.muted; font-size: 14px; vertical-alignment: center;
+    }
+    field := TextInput {
+        x: 16px; width: parent.width - 32px; height: parent.height;
+        input-type: root.input-type; enabled: root.enabled; single-line: true;
+        color: Palette.text; font-size: 14px; vertical-alignment: center;
+        accessible-label: root.label;
+        accepted => { root.accepted(); }
+    }
+}
+
+component ChoiceBar inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    callback select(int);
+    min-width: 144px; preferred-width: 186px; height: 36px;
+    border-radius: 18px; background: Palette.surface-container;
+    border-width: 1px; border-color: Palette.outline-subtle;
+    HorizontalLayout {
+        padding: 3px; spacing: 2px;
+        for option[index] in root.options : Rectangle {
+            horizontal-stretch: 1; border-radius: 15px;
+            background: index == root.current ? Palette.selected : transparent;
+            animate background { duration: 180ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+            accessible-role: button;
+            accessible-label: option;
+            accessible-checkable: true;
+            accessible-checked: index == root.current;
+            accessible-action-default => { root.select(index); }
+            Text {
+                text: option;
+                color: index == root.current ? Palette.on-selected : Palette.muted;
+                font-size: 12px; font-weight: index == root.current ? 700 : 500;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { root.select(index); } }
+        }
+    }
+}
+
+component SettingsCard inherits Rectangle {
+    in property <[SettingRow]> rows;
+    callback activated(SettingRow);
+    callback adjust(SettingRow, int);
+    border-radius: 22px;
+    border-width: 1px;
+    border-color: Palette.outline-subtle;
+    background: Palette.surface;
+    clip: true;
+    VerticalLayout {
+        for row[index] in root.rows : Rectangle {
+            // Long descriptions (Security, Libraries) wrap and make the row taller.
+            min-height: row.description == "" ? 60px : 72px;
+            background: row-tap.has-hover && (row.action == RowAction.open || row.action == RowAction.toggle || row.action == RowAction.command)
+                ? Palette.state-hover : transparent;
+            animate background { duration: 140ms; easing: ease-out; }
+            accessible-role: button;
+            accessible-label: row.label;
+            accessible-checkable: row.action == RowAction.toggle;
+            accessible-checked: row.checked;
+            accessible-action-default => { root.activated(row); }
+            HorizontalLayout {
+                cross-axis-alignment: center;
+                padding-left: 18px; padding-right: 18px; padding-top: 10px; padding-bottom: 10px;
+                spacing: 14px;
+                if row.icon != "" : Rectangle {
+                    width: 40px; height: self.width; border-radius: self.width / 2;
+                    background: row.tint.with-alpha(Palette.dark ? 0.22 : 0.13);
+                    Icon { name: row.icon; tint: row.tint; width: 19px; height: 19px; x: (parent.width - self.width) / 2; y: self.x; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: center; spacing: 3px;
+                    Text { text: row.label; font-size: 14.5px; font-weight: 600; color: Palette.text; overflow: elide; }
+                    if row.description != "" : Text { text: row.description; font-size: 12.5px; color: Palette.muted; wrap: word-wrap; }
+                }
+                if row.action == RowAction.toggle : SwitchDot { checked: row.checked; }
+                if row.trailing != "" : Text { text: row.trailing; color: Palette.muted; font-size: 13px; horizontal-alignment: right; }
+                if row.action == RowAction.number : HorizontalLayout {
+                    spacing: 4px; cross-axis-alignment: center;
+                    StepperButton { symbol: "−"; enabled: row.number > row.minimum; clicked => { root.adjust(row, row.number - row.step); } }
+                    Text { width: 64px; text: row.number + row.unit; color: Palette.text; font-size: 13px; font-weight: 600; horizontal-alignment: center; }
+                    StepperButton { symbol: "+"; enabled: row.number < row.maximum; clicked => { root.adjust(row, row.number + row.step); } }
+                }
+                if row.action == RowAction.slider : HorizontalLayout {
+                    spacing: 8px; cross-axis-alignment: center;
+                    height-control := Slider {
+                        width: 108px; minimum: row.minimum; maximum: row.maximum;
+                        value: row.number;
+                        released(value) => { root.adjust(row, round(value)); }
+                    }
+                    Text { width: 42px; text: round(height-control.value) + row.unit; color: Palette.muted; font-size: 12px; font-weight: 600; }
+                }
+                if row.action == RowAction.choice : ChoiceBar {
+                    options: row.choices; current: row.number;
+                    select(value) => { root.adjust(row, value); }
+                }
+                if row.action == RowAction.open || row.action == RowAction.command : Icon {
+                    name: "next"; tint: Palette.muted; width: 16px; height: 16px;
+                }
+            }
+            if index + 1 < root.rows.length : Rectangle {
+                x: 18px; y: parent.height - self.height; width: parent.width - self.x - 18px; height: 1px;
+                background: Palette.outline-subtle;
+            }
+            row-tap := TouchArea {
+                enabled: row.action == RowAction.open || row.action == RowAction.toggle || row.action == RowAction.command;
+                mouse-cursor: self.enabled ? pointer : default;
+                clicked => { root.activated(row); }
+            }
+        }
+    }
+}
+
+component Sidebar inherits Rectangle {
+    in property <Screen> active;
+    in property <bool> settings-open;
+    in property <bool> devices-open;
+    callback go(Screen);
+    callback quit;
+    width: 192px;
+    background: Palette.sidebar;
+    VerticalLayout {
+        padding-left: 12px; padding-right: 12px; padding-top: 20px; padding-bottom: 14px; spacing: 4px;
+        HorizontalLayout {
+            height: 44px; padding-left: 8px; spacing: 10px; cross-axis-alignment: center;
+            // Drawn here rather than from the detailed app icon, which turns soft at 28 px on
+            // screens without Retina scaling: the same blue squircle and white glyph, crisp.
+            Rectangle {
+                width: 28px; height: 28px; border-radius: 8px;
+                background: @linear-gradient(135deg, #1E6BFF 0%, #1252F0 52%, #2835D8 100%);
+                Image {
+                    x: 4px; y: 4px; width: 20px; height: 20px;
+                    source: @image-url("icons/brand.svg"); image-fit: contain;
+                }
+            }
+            Text { text: "FeatherClip"; color: Palette.text; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+        }
+        Rectangle { height: 8px; }
+        NavItem { label: "Devices"; icon: "devices"; selected: root.devices-open; clicked => { root.go(Screen.devices); } }
+        NavItem { label: "Pairing"; icon: "key"; selected: root.active == Screen.pairing; clicked => { root.go(Screen.pairing); } }
+        NavItem { label: "OCR"; icon: "text"; selected: root.active == Screen.ocr; clicked => { root.go(Screen.ocr); } }
+        NavItem { label: "Settings"; icon: "settings"; selected: root.settings-open; clicked => { root.go(Screen.settings); } }
+        Rectangle { vertical-stretch: 1; }
+        Rectangle { height: 1px; background: Palette.outline-subtle; }
+        Rectangle { height: 6px; }
+        NavItem { label: "About"; icon: "info"; selected: root.active == Screen.about || root.active == Screen.security || root.active == Screen.libraries; clicked => { root.go(Screen.about); } }
+        NavItem { label: "Change log"; icon: "changelog"; selected: root.active == Screen.changelog; clicked => { root.go(Screen.changelog); } }
+        NavItem { label: "Quit"; icon: "quit"; tint: Palette.g-red; clicked => { root.quit(); } }
+    }
+}
+
+component SectionLabel inherits Text {
+    color: Palette.muted; font-size: 13px; font-weight: 700;
+    vertical-alignment: center;
+    height: 28px;
+}
+
+component DeviceCard inherits Rectangle {
+    in property <string> device-name;
+    in property <string> platform-name;
+    in property <bool> is-local: true;
+    in property <bool> interactive: true;
+    in property <string> icon: "linux";
+    // 0: no status (this device), 1: online, 2: offline.
+    in property <int> presence: 0;
+    callback clicked;
+    height: 82px; border-radius: 22px;
+    background: dev-tap.has-hover && root.interactive ? Palette.surface-container : Palette.surface;
+    border-width: 1px; border-color: dev-tap.has-hover && root.interactive ? Palette.primary.with-alpha(0.45) : Palette.outline-subtle;
+    animate background, border-color { duration: 160ms; easing: ease-out; }
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 18px; padding-right: 18px; spacing: 14px;
+        Rectangle {
+            width: 46px; height: 46px; border-radius: 23px; background: Palette.g-blue-bg;
+            Icon { name: root.icon; tint: Palette.g-blue; width: 22px; height: 22px; x: 12px; y: 12px; }
+        }
+        VerticalLayout {
+            alignment: center; spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px; alignment: start; cross-axis-alignment: center;
+                Text { text: root.device-name; color: Palette.text; font-size: 15px; font-weight: 700; overflow: elide; }
+                if root.is-local : Rectangle {
+                    height: 22px; width: local-tag.preferred-width + 16px; border-radius: 11px;
+                    background: Palette.g-green-bg;
+                    local-tag := Text {
+                        text: "This device"; color: Palette.g-green-fg;
+                        font-size: 11.5px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        width: parent.width; height: parent.height;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 7px; alignment: start; cross-axis-alignment: center;
+                if root.presence != 0 : Rectangle {
+                    width: 8px; height: 8px; border-radius: 4px;
+                    background: root.presence == 1 ? Palette.g-green : transparent;
+                    border-width: root.presence == 1 ? 0px : 1.5px;
+                    border-color: Palette.muted;
+                }
+                Text { text: root.platform-name; color: Palette.muted; font-size: 13px; overflow: elide; }
+            }
+        }
+    }
+    dev-tap := TouchArea {
+        enabled: root.interactive;
+        accessible-role: button;
+        accessible-label: root.is-local ? "This device" : root.device-name;
+        accessible-action-default => { if root.interactive { root.clicked(); } }
+        mouse-cursor: root.interactive ? pointer : default;
+        clicked => { if root.interactive { root.clicked(); } }
+    }
+}
+
+component EmptyCard inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <string> icon;
+    in property <string> link-label;
+    callback link-clicked;
+    border-radius: 24px;
+    border-width: 1px; border-color: Palette.outline-subtle;
+    background: Palette.surface;
+    VerticalLayout {
+        padding: 24px; spacing: 12px; alignment: center;
+        if root.icon != "" : Rectangle {
+            height: 60px;
+            Rectangle {
+                x: (parent.width - 58px) / 2; width: 58px; height: 58px; border-radius: 29px;
+                background: Palette.surface-container;
+                Icon { x: 15px; y: 15px; name: root.icon; tint: Palette.primary; width: 28px; height: 28px; }
+            }
+        }
+        Text { text: root.title; horizontal-alignment: center; color: Palette.text; font-size: 16px; font-weight: 700; wrap: word-wrap; }
+        if root.description != "" : Text {
+            text: root.description; horizontal-alignment: center; color: Palette.muted;
+            font-size: 13.5px; wrap: word-wrap;
+        }
+        if root.link-label != "" : Rectangle { height: 1px; background: Palette.outline-subtle; }
+        if root.link-label != "" : Rectangle {
+            height: 36px; border-radius: 18px;
+            background: link-touch.has-hover ? Palette.selected : transparent;
+            animate background { duration: 150ms; easing: ease-out; }
+            Text { text: root.link-label; color: Palette.primary; font-size: 13.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+            link-touch := TouchArea { mouse-cursor: pointer; clicked => { root.link-clicked(); } }
+        }
+    }
+}
+
+export component FeatherClip inherits Window {
+    title: "FeatherClip";
+    icon: @image-url("icons/featherclip.png");
+    preferred-width: 660px; preferred-height: 700px;
+    min-width: 560px; min-height: 620px;
+    background: Palette.background;
+    default-font-size: 14px;
+    default-font-family: root.font-family;
+    in property <string> font-family;
+
+    in property <Screen> screen: Screen.devices;
+    in property <string> heading: "Devices";
+    in property <string> device-name: "This device";
+    callback rename-device(string);
+    in property <string> platform-name: "Linux";
+    in property <string> status;
+    in property <[SettingGroup]> groups;
+    in property <bool> can-go-back;
+    in property <bool> settings-open;
+    in property <bool> devices-open: true;
+    in property <[PeerRow]> paired-devices;
+    in property <bool> devices-available;
+    in property <bool> pairing;
+    in property <string> device-notice;
+    in property <image> pairing-qr;
+    in property <string> pairing-addresses;
+    // One-time code shown after a device scanned the QR code (empty: show the QR code).
+    in property <[string]> shown-code;
+    in-out property <int> code-seconds;
+    in property <[StatsRow]> storage-stats;
+    in-out property <bool> pinned-stats;
+    in property <string> storage-path;
+    property <bool> confirm-clear;
+    in-out property <bool> shortcut-dialog;
+    in property <string> shortcut-candidate;
+    in property <string> shortcut-error;
+    in property <bool> shortcut-saving;
+    callback shortcut-key(string, bool, bool, bool, bool);
+    callback save-shortcut;
+    changed screen => { root.confirm-clear = false; root.shortcut-dialog = false; }
+    Timer {
+        interval: 1s; running: root.code-seconds > 0;
+        triggered => { root.code-seconds -= 1; }
+    }
+    in property <string> code-notice;
+    in property <string> device-address;
+    in-out property <string> manual-address;
+    in-out property <string> manual-port;
+    in property <bool> pairing-step;
+    callback confirm-device-address(string, string);
+    callback step-manual-port(int);
+    in property <string> sync-port;
+    in property <[OcrLanguageRow]> ocr-languages;
+    in property <[OcrLanguageRow]> active-ocr-languages;
+    in property <[ChangelogRelease]> releases;
+    in property <string> ocr-notice;
+    in property <bool> ocr-busy;
+    in property <bool> automatic-ocr;
+    callback go(Screen);
+    callback back;
+    callback quit;
+    callback history;
+    callback show-history;
+    callback command(string);
+    callback operate-path(string);
+    callback ocr-select(string);
+    callback ocr-reorder(int, int);
+    callback ocr-download(string);
+    callback ocr-completed(string, string);
+    callback ocr-index-completed(string, string, bool);
+    callback automatic-ocr-changed(bool);
+    callback ocr-download-completed(string, string);
+    callback setting(SettingRow);
+    callback adjust(SettingRow, int);
+    callback refresh-stats;
+    callback system-theme-changed(bool);
+    callback drain-clipboard;
+    callback drain-devices;
+    callback submit-code(string);
+    callback forget-device(string);
+    callback show-main;
+
+    HorizontalLayout {
+        Sidebar {
+            active: root.screen;
+            settings-open: root.settings-open; devices-open: root.devices-open;
+            go(screen) => { root.go(screen); }
+            quit => { root.quit(); }
+        }
+        Rectangle {
+            VerticalLayout {
+                Rectangle {
+                    height: 68px;
+                    HorizontalLayout {
+                        cross-axis-alignment: center;
+                        padding-left: 22px; padding-right: 18px; spacing: 10px;
+                        if root.can-go-back && root.screen != Screen.add-device : IconButton { icon: "back"; label: "Back"; tonal: true; clicked => { root.back(); } }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.screen == Screen.add-device ? "Devices" : root.heading;
+                            color: Palette.text; font-size: 24px; font-weight: 700;
+                            vertical-alignment: center; overflow: elide;
+                        }
+                    }
+                }
+
+                if root.screen == Screen.devices || root.screen == Screen.add-device : Rectangle {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding-left: 22px; padding-right: 22px; padding-bottom: 20px; spacing: 10px;
+                        Rectangle {
+                            height: 26px;
+                            SectionLabel { x: 4px; width: parent.width - 8px; text: "My devices"; }
+                        }
+                        DeviceCard { device-name: root.device-name; platform-name: root.platform-name; clicked => { root.go(Screen.device); } }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            content-width: self.visible-width;
+                            VerticalLayout {
+                                alignment: start; spacing: 10px;
+                                if root.paired-devices.length > 0 : SectionLabel { text: "Paired devices"; }
+                                for peer in root.paired-devices : HorizontalLayout {
+                                    spacing: 8px; cross-axis-alignment: center;
+                                    DeviceCard { device-name: peer.name; platform-name: peer.status; icon: peer.icon; presence: peer.online ? 1 : 2; is-local: false; interactive: false; }
+                                    IconButton { icon: "delete"; label: "Forget " + peer.name; tint: Palette.g-red; tonal: true; clicked => { root.forget-device(peer.id); } }
+                                }
+                                if root.paired-devices.length == 0 : EmptyCard {
+                                    title: "No paired devices yet";
+                                    description: "Open Pairing here and scan the QR code with your phone, or use Join a device on a computer.";
+                                    icon: "devices"; height: 210px;
+                                }
+                            }
+                        }
+                        if root.screen == Screen.devices && root.device-notice != "" : Text { text: root.device-notice; color: Palette.muted; wrap: word-wrap; }
+                        // Google Material 3 Extended FAB ("Add device manually")
+                        HorizontalLayout {
+                            alignment: end;
+                            Rectangle {
+                                width: 212px; height: 48px; border-radius: 16px;
+                                background: add-hover.pressed ? Palette.primary : (add-hover.has-hover ? Palette.g-blue-bg : Palette.selected);
+                                drop-shadow-color: #0000001e; drop-shadow-blur: add-hover.has-hover ? 12px : 6px; drop-shadow-offset-y: 3px;
+                                animate background, drop-shadow-blur { duration: 180ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+                                accessible-role: button;
+                                accessible-label: "Join a device";
+                                accessible-action-default => { root.go(Screen.add-device); }
+                                HorizontalLayout {
+                                    cross-axis-alignment: center; padding-left: 18px; padding-right: 18px; spacing: 10px;
+                                    Icon { name: "add"; tint: add-hover.pressed ? Palette.on-primary : Palette.on-selected; width: 18px; height: 18px; }
+                                    Text { text: "Join a device"; color: add-hover.pressed ? Palette.on-primary : Palette.on-selected; font-size: 13.5px; font-weight: 700; overflow: elide; }
+                                }
+                                add-hover := TouchArea { mouse-cursor: pointer; clicked => { root.go(Screen.add-device); } }
+                            }
+                        }
+                    }
+                }
+
+                if root.screen == Screen.pairing : ScrollView {
+                    vertical-stretch: 1; content-width: self.visible-width;
+                    VerticalLayout {
+                        padding-left: 22px; padding-right: 22px; padding-bottom: 20px;
+                        Rectangle {
+                            border-radius: 26px; background: Palette.surface;
+                            border-width: 1px; border-color: Palette.outline-subtle;
+                            VerticalLayout {
+                                alignment: center; padding: 24px; spacing: 12px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 48px; height: 48px; border-radius: 24px; background: Palette.g-blue-bg;
+                                        Icon { name: "key"; tint: Palette.g-blue; width: 22px; height: 22px; x: 13px; y: 13px; }
+                                    }
+                                }
+                                Text {
+                                    text: root.shown-code.length == 0 ? "Scan with your phone" : "Enter this code on the other device";
+                                    color: Palette.text; font-size: 21px; font-weight: 700; horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: root.shown-code.length == 0
+                                        ? "In FeatherClip on your phone, open Pairing › Join a device and scan this QR code."
+                                        : "It works once and expires in " + root.code-seconds + " seconds.";
+                                    color: Palette.muted; font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
+                                }
+                                if root.shown-code.length == 0 : HorizontalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 248px; height: 248px; border-radius: 22px; background: white;
+                                        border-width: 1px; border-color: Palette.outline-subtle;
+                                        Image { x: 14px; y: 14px; width: 220px; height: 220px; source: root.pairing-qr; }
+                                    }
+                                }
+                                if root.shown-code.length > 0 : HorizontalLayout {
+                                    alignment: center; spacing: 8px;
+                                    for character[index] in root.shown-code : Rectangle {
+                                        width: 46px; height: 60px; border-radius: 14px;
+                                        background: index < 3 ? Palette.g-blue-bg : Palette.g-green-bg;
+                                        Text {
+                                            text: character; font-size: 30px; font-weight: 800;
+                                            color: index < 3 ? Palette.g-blue-fg : Palette.g-green-fg;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        height: 26px; width: enc-label.preferred-width + 38px; border-radius: 13px;
+                                        background: Palette.g-green-bg;
+                                        Icon { x: 10px; y: 6px; width: 14px; height: 14px; name: "shield"; tint: Palette.g-green; }
+                                        enc-label := Text { x: 28px; height: parent.height; text: "End-to-end encrypted"; color: Palette.g-green-fg; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                                    }
+                                }
+                                if root.shown-code.length == 0 && root.pairing-addresses != "" : Text {
+                                    text: "On a computer, choose Join a device and enter " + root.pairing-addresses;
+                                    color: Palette.muted; font-size: 12.5px; horizontal-alignment: center; wrap: word-wrap;
+                                }
+                                if root.code-notice != "" : Text { text: root.code-notice; color: Palette.muted; wrap: word-wrap; horizontal-alignment: center; }
+                                if root.code-notice != "" : HorizontalLayout {
+                                    alignment: center;
+                                    PillButton { label: "Show a new QR code"; primary: true; clicked => { root.command("open-pairing"); } }
+                                }
+                                if !root.devices-available : Text { text: root.device-notice; color: Palette.muted; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                }
+
+                if root.screen == Screen.ocr : ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        padding-left: 22px; padding-right: 22px; padding-bottom: 20px; spacing: 12px; alignment: start;
+                        Rectangle {
+                            height: 64px; border-radius: 18px; background: Palette.g-blue-bg;
+                            HorizontalLayout {
+                                padding-left: 16px; padding-right: 16px;
+                                spacing: 12px; cross-axis-alignment: center;
+                                Icon { name: "info"; tint: Palette.g-blue; width: 22px; height: 22px; }
+                                Text {
+                                    text: "OCR uses all enabled languages in the order shown. Move your preferred language to the top.";
+                                    horizontal-stretch: 1; wrap: word-wrap;
+                                    color: Palette.g-blue-fg; font-size: 13.5px; font-weight: 600;
+                                }
+                            }
+                        }
+                        SettingsCard {
+                            rows: [{
+                                label: "Automatic OCR",
+                                description: "Make new images searchable by their text",
+                                icon: "search", tint: Palette.primary,
+                                action: RowAction.toggle, checked: root.automatic-ocr
+                            }];
+                            activated(row) => { root.automatic-ocr-changed(!row.checked); }
+                        }
+                        SectionLabel { text: "Recognition order"; }
+                        Rectangle {
+                            border-radius: 22px; border-width: 1px;
+                            border-color: Palette.outline-subtle; background: Palette.surface;
+                            VerticalLayout {
+                                for language[index] in root.active-ocr-languages : Rectangle {
+                                    height: 58px;
+                                    HorizontalLayout {
+                                        padding-left: 18px; padding-right: 16px; spacing: 6px; cross-axis-alignment: center;
+                                        Text { text: index + 1; width: 20px; color: Palette.muted; font-size: 13px; font-weight: 700; }
+                                        Text { text: language.name; color: Palette.text; font-size: 14.5px; font-weight: 600; horizontal-stretch: 1; overflow: elide; }
+                                        if !language.available : PillButton {
+                                            label: "Download"; enabled: !root.ocr-busy;
+                                            accessible-label: "Download " + language.name;
+                                            clicked => { root.ocr-download(language.code); }
+                                        }
+                                        IconButton {
+                                            icon: "up"; label: "Move " + language.name + " up"; tint: Palette.primary;
+                                            enabled: !root.ocr-busy && index > 0;
+                                            clicked => { root.ocr-reorder(index, -1); }
+                                        }
+                                        IconButton {
+                                            icon: "down"; label: "Move " + language.name + " down"; tint: Palette.primary;
+                                            enabled: !root.ocr-busy && index + 1 < root.active-ocr-languages.length;
+                                            clicked => { root.ocr-reorder(index, 1); }
+                                        }
+                                        IconButton {
+                                            icon: "close"; label: "Disable " + language.name; tint: Palette.g-red;
+                                            enabled: !root.ocr-busy && root.active-ocr-languages.length > 1;
+                                            clicked => { root.ocr-reorder(index, 0); }
+                                        }
+                                    }
+                                    if index + 1 < root.active-ocr-languages.length : Rectangle {
+                                        x: 18px; y: parent.height - 1px; width: parent.width - 36px; height: 1px;
+                                        background: Palette.outline-subtle;
+                                    }
+                                }
+                            }
+                        }
+                        SectionLabel { text: "Other language packs"; }
+                        Rectangle {
+                            border-radius: 22px; border-width: 1px;
+                            border-color: Palette.outline-subtle; background: Palette.surface;
+                            VerticalLayout {
+                                for language[index] in root.ocr-languages : Rectangle {
+                                    height: 58px;
+                                    HorizontalLayout {
+                                        padding-left: 18px; padding-right: 16px; spacing: 8px; cross-axis-alignment: center;
+                                        Text { text: language.name; color: Palette.text; font-size: 14.5px; font-weight: 600; horizontal-stretch: 1; }
+                                        PillButton {
+                                            label: language.available ? "Enable" : "Download"; enabled: !root.ocr-busy;
+                                            accessible-label: (language.available ? "Enable " : "Download ") + language.name;
+                                            clicked => {
+                                                if language.available { root.ocr-select(language.code); }
+                                                else { root.ocr-download(language.code); }
+                                            }
+                                        }
+                                    }
+                                    if index + 1 < root.ocr-languages.length : Rectangle {
+                                        x: 18px; y: parent.height - 1px; width: parent.width - 36px; height: 1px;
+                                        background: Palette.outline-subtle;
+                                    }
+                                }
+                            }
+                        }
+                        if root.ocr-notice != "" : Text { text: root.ocr-notice; color: Palette.muted; wrap: word-wrap; }
+                    }
+                }
+
+                if root.screen == Screen.changelog : ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        padding-left: 22px; padding-right: 22px; padding-bottom: 20px; spacing: 14px;
+                        for release in root.releases : VerticalLayout {
+                            spacing: 8px;
+                            SectionLabel { text: release.version; }
+                            Rectangle {
+                                border-radius: 20px; border-width: 1px;
+                                border-color: Palette.outline-subtle; background: Palette.surface;
+                                VerticalLayout {
+                                    padding: 18px; spacing: 8px;
+                                    for change in release.changes : Text {
+                                        text: "•  " + change; color: Palette.text; wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.screen == Screen.sync-port : Rectangle {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding-left: 22px; padding-right: 22px; padding-bottom: 20px; spacing: 14px; alignment: start;
+                        Text {
+                            text: "FeatherClip uses this port for pairing and encrypted sync. Quit and reopen the app to apply a change.";
+                            color: Palette.muted; wrap: word-wrap;
+                        }
+                        port := DialogField {
+                            text: root.sync-port; input-type: number; label: "Sync port"; placeholder: "24940";
+                            accepted => { root.operate-path(self.text); }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            PillButton { label: "Save port"; primary: true; height: 40px; clicked => { root.operate-path(port.text); } }
+                        }
+                    }
+                }
+
+                if root.screen == Screen.storage-directory : Rectangle {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding-left: 22px; padding-right: 22px; padding-bottom: 20px; spacing: 14px; alignment: start;
+                        Text {
+                            text: "Choose an existing directory. FeatherClip copies the profile and uses the new directory on the next launch.";
+                            color: Palette.muted; wrap: word-wrap;
+                        }
+                        destination := DialogField {
+                            text: root.storage-path;
+                            label: "Storage directory";
+                            placeholder: "/home/you/FeatherClip";
+                            accepted => { root.operate-path(self.text); }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            PillButton { label: "Use after restart"; primary: true; height: 40px; clicked => { root.operate-path(destination.text); } }
+                        }
+                    }
+                }
+
+                if root.groups.length > 0 || root.screen == Screen.storage : ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        padding-left: 22px; padding-right: 22px; padding-bottom: 20px; spacing: 10px;
+                        if root.screen == Screen.device : VerticalLayout {
+                            spacing: 8px;
+                            SectionLabel { text: "Device name"; }
+                            HorizontalLayout {
+                                spacing: 10px; cross-axis-alignment: center;
+                                device-name-entry := DialogField {
+                                    horizontal-stretch: 1;
+                                    text: root.device-name;
+                                    placeholder: "Device name";
+                                    label: "Device name";
+                                    accepted => { root.rename-device(self.text); }
+                                }
+                                PillButton {
+                                    label: "Save"; primary: true; height: 44px;
+                                    enabled: device-name-entry.text != root.device-name;
+                                    clicked => { root.rename-device(device-name-entry.text); }
+                                }
+                            }
+                        }
+                        if root.screen == Screen.storage : VerticalLayout {
+                            spacing: 10px;
+                            HorizontalLayout {
+                                cross-axis-alignment: center;
+                                SectionLabel { text: "Storage statistics"; horizontal-stretch: 1; }
+                                ChoiceBar {
+                                    options: ["All", "Pinned"]; current: root.pinned-stats ? 1 : 0;
+                                    select(value) => { root.pinned-stats = value == 1; root.refresh-stats(); }
+                                }
+                            }
+                            Rectangle {
+                                background: Palette.surface; border-radius: 22px; border-color: Palette.outline-subtle; border-width: 1px;
+                                VerticalLayout {
+                                    padding: 18px; spacing: 8px;
+                                    HorizontalLayout {
+                                        height: 26px; padding-left: 4px; padding-right: 4px;
+                                        Text { text: "Type"; color: Palette.muted; font-size: 12.5px; font-weight: 700; horizontal-stretch: 1; }
+                                        Text { text: "Count"; color: Palette.muted; font-size: 12.5px; font-weight: 700; width: 66px; horizontal-alignment: right; }
+                                        Text { text: "Size"; color: Palette.muted; font-size: 12.5px; font-weight: 700; width: 104px; horizontal-alignment: right; }
+                                    }
+                                    for metric in root.storage-stats : HorizontalLayout {
+                                        height: 36px; spacing: 10px; padding-left: 4px; padding-right: 4px; cross-axis-alignment: center;
+                                        Rectangle {
+                                            width: 30px; height: 30px; border-radius: 15px;
+                                            background: metric.tint.with-alpha(Palette.dark ? 0.22 : 0.13);
+                                            Icon { name: metric.icon; tint: metric.tint; width: 16px; height: 16px; x: 7px; y: 7px; }
+                                        }
+                                        Text { text: metric.label; color: Palette.text; font-weight: 600; horizontal-stretch: 1; }
+                                        Text { text: metric.count; color: Palette.muted; width: 66px; horizontal-alignment: right; }
+                                        Text { text: metric.size; color: Palette.muted; width: 94px; horizontal-alignment: right; }
+                                    }
+                                    Rectangle { height: 1px; background: Palette.outline-subtle; }
+                                    if !root.confirm-clear : HorizontalLayout {
+                                        spacing: 10px; cross-axis-alignment: center;
+                                        Text { text: "Clear all unpinned items"; color: Palette.text; font-weight: 600; horizontal-stretch: 1; }
+                                        PillButton { label: "Clear now"; clicked => { root.confirm-clear = true; } }
+                                    }
+                                    if root.confirm-clear : VerticalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Permanently delete all unpinned clips?"; color: Palette.text; font-weight: 600; wrap: word-wrap; }
+                                        HorizontalLayout {
+                                            alignment: end; spacing: 8px;
+                                            PillButton { label: "Cancel"; flat: true; clicked => { root.confirm-clear = false; } }
+                                            PillButton { label: "Delete unpinned"; danger: true; clicked => { root.confirm-clear = false; root.command("clear-unpinned"); } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for group[index] in root.groups : VerticalLayout {
+                            spacing: 8px;
+                            if group.title != "" : HorizontalLayout {
+                                padding-left: 4px;
+                                SectionLabel { text: group.title; }
+                            }
+                            SettingsCard {
+                                rows: group.rows;
+                                activated(row) => { root.setting(row); }
+                                adjust(row, value) => { root.adjust(row, value); }
+                            }
+                            Rectangle { height: 4px; }
+                        }
+                    }
+                }
+
+                if root.status != "" : Rectangle {
+                    height: 40px;
+                    background: Palette.selected;
+                    Text { x: 18px; width: parent.width - 36px; text: root.status; color: Palette.on-selected; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                }
+            }
+        }
+    }
+
+    if root.shortcut-dialog : Rectangle {
+        width: parent.width; height: parent.height;
+        background: #0000007a;
+        TouchArea {}
+        shortcut-focus := FocusScope {
+            width: parent.width; height: parent.height;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape && !root.shortcut-saving {
+                    root.shortcut-dialog = false;
+                    return accept;
+                }
+                if event.repeat || root.shortcut-saving { return reject; }
+                if event.text == Key.Tab && !event.modifiers.meta && !event.modifiers.alt && !event.modifiers.control {
+                    return reject;
+                }
+                root.shortcut-key(event.text, event.modifiers.meta, event.modifiers.control, event.modifiers.alt, event.modifiers.shift);
+                return accept;
+            }
+            Rectangle {
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                width: min(404px, parent.width - 28px);
+                height: root.shortcut-error == "" ? 338px : 370px;
+                border-radius: 28px;
+                border-width: 1px; border-color: Palette.outline-subtle;
+                background: Palette.surface;
+                drop-shadow-color: #00000033; drop-shadow-blur: 24px; drop-shadow-offset-y: 8px;
+                VerticalLayout {
+                    padding: 24px; spacing: 16px;
+                    HorizontalLayout {
+                        height: 40px; spacing: 14px; cross-axis-alignment: center;
+                        Rectangle {
+                            width: 40px; height: 40px; border-radius: 20px; background: Palette.g-blue-bg;
+                            Icon { name: "keyboard"; tint: Palette.g-blue; width: 20px; height: 20px; x: 10px; y: 10px; }
+                        }
+                        Text { text: "Set shortcut"; color: Palette.text; font-size: 22px; font-weight: 700; horizontal-stretch: 1; }
+                    }
+                    Text {
+                        text: "Press the key combination you want to use. Click Confirm without pressing anything to clear the shortcut.";
+                        color: Palette.muted; font-size: 14px; wrap: word-wrap;
+                        min-height: 68px; vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 48px; border-radius: 14px; border-width: 2px; border-color: Palette.primary;
+                        background: Palette.surface-container;
+                        Icon { x: 14px; y: 15px; name: "edit"; tint: Palette.primary; width: 18px; height: 18px; }
+                        Text {
+                            x: 42px; width: parent.width - 56px; height: parent.height;
+                            text: root.shortcut-candidate == "" ? "Waiting for key press…" : root.shortcut-candidate;
+                            color: root.shortcut-candidate == "" ? Palette.muted : Palette.text;
+                            font-size: 13.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { shortcut-focus.focus(); } }
+                    }
+                    if root.shortcut-error != "" : Text {
+                        text: root.shortcut-error; color: Palette.g-red; wrap: word-wrap; font-size: 12.5px; font-weight: 600;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        alignment: end; spacing: 8px;
+                        PillButton { label: "Cancel"; flat: true; height: 40px; enabled: !root.shortcut-saving; clicked => { root.shortcut-dialog = false; } }
+                        PillButton { label: "Confirm"; primary: true; width: 108px; height: 40px; enabled: !root.shortcut-saving; clicked => { root.save-shortcut(); } }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.screen == Screen.add-device : Rectangle {
+        width: parent.width; height: parent.height;
+        background: #0000007a;
+        TouchArea {}
+        dialog-focus := FocusScope {
+            width: parent.width; height: parent.height;
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.command("cancel-join");
+                    root.go(Screen.devices);
+                    return accept;
+                }
+                return reject;
+            }
+            Rectangle {
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                width: min(400px, parent.width - 32px);
+                height: root.pairing-step ? 348px : 362px;
+                border-radius: 28px; border-width: 1px; border-color: Palette.outline-subtle;
+                background: Palette.surface;
+                drop-shadow-color: #00000033; drop-shadow-blur: 24px; drop-shadow-offset-y: 8px;
+                VerticalLayout {
+                    padding: 24px; spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 12px; cross-axis-alignment: center;
+                        Rectangle {
+                            width: 40px; height: 40px; border-radius: 20px; background: Palette.g-blue-bg;
+                            Icon { name: root.pairing-step ? "key" : "add"; tint: Palette.g-blue; width: 20px; height: 20px; x: 10px; y: 10px; }
+                        }
+                        Text {
+                            text: "Join a device";
+                            color: Palette.text; font-size: 21px; font-weight: 700;
+                        }
+                    }
+                    if !root.pairing-step : VerticalLayout {
+                        spacing: 12px; alignment: start;
+                        Text { text: "On the other device, open Pairing. Enter the address shown under its QR code."; color: Palette.muted; font-size: 13.5px; wrap: word-wrap; }
+                        address-entry := DialogField {
+                            text <=> root.manual-address; label: "IP address or hostname"; placeholder: "IP address or hostname";
+                            init => { self.focus(); }
+                            accepted => { if root.manual-address != "" { port-entry.focus(); } }
+                        }
+                        Rectangle {
+                            height: 48px;
+                            port-entry := DialogField {
+                                width: parent.width; text <=> root.manual-port; label: "Port"; input-type: number;
+                                accepted => { if root.manual-address != "" { root.confirm-device-address(root.manual-address, root.manual-port); } }
+                            }
+                            Rectangle {
+                                x: 14px; y: -7px; width: 34px; height: 14px; background: Palette.surface;
+                                Text { text: "Port"; color: Palette.muted; font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            VerticalLayout {
+                                x: parent.width - self.width - 6px; width: 34px; height: parent.height;
+                                padding: 3px; spacing: 1px;
+                                for step in [1, -1] : Rectangle {
+                                    border-radius: 6px; background: step-tap.has-hover ? Palette.surface-high : transparent;
+                                    animate background { duration: 120ms; easing: ease-out; }
+                                    accessible-role: button;
+                                    accessible-label: step > 0 ? "Increase port" : "Decrease port";
+                                    accessible-action-default => { root.step-manual-port(step); }
+                                    Text {
+                                        text: step > 0 ? "⌃" : "⌄"; font-size: 14px; color: Palette.muted;
+                                        horizontal-alignment: center; vertical-alignment: center;
+                                    }
+                                    step-tap := TouchArea { mouse-cursor: pointer; clicked => { root.step-manual-port(step); } }
+                                }
+                            }
+                        }
+                    }
+                    if root.pairing-step : VerticalLayout {
+                        alignment: start; spacing: 12px;
+                        Text { text: root.device-address; color: Palette.primary; font-size: 14px; font-weight: 700; overflow: elide; }
+                        Text {
+                            text: "Enter the 6-character code now shown on the other device.";
+                            color: Palette.muted; font-size: 13.5px; wrap: word-wrap;
+                        }
+                        code-entry := DialogField {
+                            label: "Pairing code"; placeholder: "ABC123";
+                            enabled: !root.pairing;
+                            init => { self.focus(); }
+                            text <=> dialog-focus.code;
+                            accepted => {
+                                if !root.pairing && self.text != "" { root.submit-code(self.text); }
+                            }
+                        }
+                    }
+                    if root.device-notice != "" : Text {
+                        text: root.device-notice; color: Palette.muted; wrap: word-wrap; overflow: elide;
+                        font-size: 13px; max-height: 44px;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        alignment: end; spacing: 8px;
+                        PillButton {
+                            label: "Cancel"; flat: true; height: 40px;
+                            clicked => { root.command("cancel-join"); root.go(Screen.devices); }
+                        }
+                        PillButton {
+                            label: root.pairing ? (root.pairing-step ? "Pairing…" : "Connecting…") : root.pairing-step ? "Pair" : "Connect";
+                            primary: true; height: 40px; min-width: 106px;
+                            enabled: root.devices-available && !root.pairing
+                                && (root.pairing-step ? dialog-focus.code != "" : root.manual-address != "" && root.manual-port != "");
+                            clicked => {
+                                if root.pairing-step { root.submit-code(dialog-focus.code); }
+                                else { root.confirm-device-address(root.manual-address, root.manual-port); }
+                            }
+                        }
+                    }
+                }
+            }
+            property <string> code;
+        }
+    }
+}
+
+component DockBadge inherits Rectangle {
+    in property <string> label;
+    width: caption.preferred-width + 16px;
+    height: 24px;
+    border-radius: 12px;
+    background: #1f1f1fcc;
+    caption := Text {
+        text: root.label;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: white;
+        font-size: 12px;
+        font-weight: 600;
+    }
+}
+
+component DockMenuRow inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <color> tint: Palette.primary;
+    in property <bool> selected;
+    callback choose;
+    border-radius: 12px;
+    border-width: selected ? 1px : 0px;
+    border-color: Palette.primary.with-alpha(0.45);
+    background: root.selected ? Palette.selected : (pointer.has-hover ? Palette.state-hover : transparent);
+    animate background, border-color { duration: 120ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.choose(); }
+    Icon { x: 10px; y: (parent.height - 17px) / 2; width: 17px; height: 17px; name: root.icon; tint: root.tint; }
+    Text { x: 38px; width: parent.width - 46px; text: root.label; vertical-alignment: center; color: Palette.text; font-size: 14px; font-weight: 600; }
+    pointer := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.choose(); } }
+}
+
+component HistoryTile inherits Rectangle {
+    in property <HistoryRow> item;
+    in property <bool> active;
+    in property <bool> link-previews;
+    callback select(bool, bool);
+    callback paste;
+    callback drag(length, length);
+    callback context(length, length);
+    property <bool> is-image: item.kind == "image";
+    property <bool> is-link: item.kind == "link";
+    property <bool> is-html: item.kind == "html";
+    property <bool> is-file: item.kind == "file";
+    property <bool> has-link-image: root.link-previews && root.item.preview.width > 0;
+    property <string> display-title: root.is-link && root.link-previews && root.item.link-title != "" ? root.item.link-title : root.item.title;
+    // Google Core 4-Color Tonal Headers
+    property <color> heading-color: is-file ? (Palette.dark ? #42126b : #f3e8fd) : is-image ? Palette.g-red-bg : is-link ? Palette.g-green-bg : is-html ? Palette.g-yellow-bg : Palette.g-blue-bg;
+    property <color> heading-fg: is-file ? (Palette.dark ? #e9d2fd : #681da8) : is-image ? Palette.g-red-fg : is-link ? Palette.g-green-fg : is-html ? Palette.g-yellow-fg : Palette.g-blue-fg;
+    property <color> badge-color: is-file ? #8430ce : is-image ? Palette.g-red : is-link ? Palette.g-green : is-html ? Palette.g-yellow : Palette.g-blue;
+
+    y: root.active ? 2px : (pointer.has-hover ? 3px : 6px);
+    border-radius: 20px;
+    border-width: root.active ? 2.5px : 1px;
+    border-color: root.active ? Palette.primary : (pointer.has-hover ? Palette.outline : Palette.outline-subtle);
+    background: Palette.surface;
+    drop-shadow-color: root.active ? #0b57d026 : #00000014;
+    drop-shadow-blur: root.active ? 12px : (pointer.has-hover ? 8px : 2px);
+    drop-shadow-offset-y: root.active ? 3px : 1px;
+    animate y, border-color, border-width, drop-shadow-blur { duration: 180ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+    clip: true;
+    accessible-role: button;
+    accessible-label: root.display-title;
+    accessible-action-default => { root.paste(); }
+
+    // Google Material 3 Tonal Top Header
+    Rectangle {
+        x: 0; y: 0; width: parent.width; height: 52px;
+        background: root.heading-color;
+        Text {
+            x: 16px; y: 8px;
+            text: root.is-file ? "File" : root.is-image ? "Image" : root.is-link ? "Link" : root.is-html ? "HTML" : "Text";
+            color: root.heading-fg;
+            font-size: 15.5px; font-weight: 700;
+        }
+        Text {
+            x: 16px; y: 27px;
+            text: root.item.age;
+            color: root.heading-fg.with-alpha(0.75);
+            font-size: 12px; font-weight: 500;
+        }
+        Rectangle {
+            x: parent.width - (root.item.pinned ? 74px : 48px);
+            y: 9px;
+            width: 34px; height: 34px;
+            border-radius: 17px;
+            background: Palette.surface.with-alpha(Palette.dark ? 0.36 : 0.78);
+            Icon {
+                width: 19px; height: 19px;
+                x: 7.5px; y: 7.5px;
+                name: root.item.kind; tint: root.badge-color;
+            }
+        }
+        if root.item.pinned : Rectangle {
+            x: parent.width - 34px; y: 14px; width: 24px; height: 24px;
+            border-radius: 12px; background: Palette.primary;
+            Icon { name: "pin"; tint: Palette.on-primary; width: 13px; height: 13px; x: 5.5px; y: 5.5px; }
+        }
+    }
+
+    if root.is-image : Rectangle {
+        x: 0; y: 52px; width: parent.width; height: parent.height - self.y;
+        Image { width: parent.width; height: parent.height; source: @image-url("icons/checkerboard.png"); image-fit: fill; }
+        Image { width: parent.width; height: parent.height; source: root.item.preview; image-fit: contain; }
+        HorizontalLayout {
+            y: parent.height - 34px; height: 24px;
+            alignment: center; spacing: 4px;
+            DockBadge { label: "PNG"; }
+            if root.item.dimensions != "" : DockBadge { label: root.item.dimensions; }
+            DockBadge { label: root.item.metadata; }
+        }
+    }
+    if root.is-link : Rectangle {
+        x: 0; y: 52px; width: parent.width; height: parent.height - self.y;
+        Rectangle {
+            y: 0; width: parent.width; height: parent.height - 54px;
+            background: Palette.background;
+            if root.has-link-image : Image { width: parent.width; height: parent.height; source: root.item.preview; image-fit: cover; }
+            if !root.has-link-image : Rectangle {
+                x: 12px; y: 12px; width: parent.width - 24px; height: parent.height - 20px;
+                border-radius: 14px; background: Palette.surface;
+                if root.link-previews && root.item.link-description != "" : Text {
+                    x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
+                    text: root.item.link-description; wrap: word-wrap; overflow: elide;
+                    color: Palette.text; font-size: 13.5px; vertical-alignment: center;
+                }
+                if !root.link-previews || root.item.link-description == "" : Icon { name: "link"; tint: Palette.g-green; x: (parent.width - 30px) / 2; y: 16px; width: 30px; height: 30px; }
+                if !root.link-previews || root.item.link-description == "" : Text {
+                    x: 10px; y: 54px; width: parent.width - 20px; height: 22px;
+                    text: root.display-title; horizontal-alignment: center; overflow: elide;
+                    color: Palette.text; font-size: 13.5px; font-weight: 700;
+                }
+            }
+        }
+        Text {
+            x: 12px; y: parent.height - 50px; width: parent.width - 24px; height: 22px;
+            text: root.display-title; color: Palette.text; overflow: elide;
+            vertical-alignment: center; font-size: 14.5px; font-weight: 700;
+        }
+        Text {
+            x: 12px; y: parent.height - 27px; width: parent.width - 24px; height: 18px;
+            text: root.item.detail; color: Palette.muted; overflow: elide;
+            vertical-alignment: center; font-size: 12.5px;
+        }
+    }
+    if !root.is-image && !root.is-link : Rectangle {
+        x: 0; y: 52px; width: parent.width; height: parent.height - self.y;
+        Text {
+            x: 14px; y: 12px; width: parent.width - 28px; height: parent.height - 46px;
+            text: root.item.detail; color: Palette.text;
+            font-size: 15px; wrap: word-wrap; overflow: elide;
+        }
+        Text {
+            x: 14px; y: parent.height - 28px; width: parent.width - 28px; height: 20px;
+            text: root.item.metadata; color: Palette.muted;
+            horizontal-alignment: left; vertical-alignment: center; font-size: 12.5px; font-weight: 500;
+        }
+    }
+    pointer := TouchArea {
+        property <bool> drag-started;
+        property <bool> control-down;
+        property <bool> shift-down;
+        mouse-cursor: MouseCursor.pointer;
+        function start-drag() {
+            if self.pressed && !self.drag-started && !self.control-down && !self.shift-down {
+                self.drag-started = true;
+                hold.stop();
+                root.drag(self.pressed-x, self.pressed-y);
+            }
+        }
+        moved => {
+            if abs(self.mouse-x - self.pressed-x) >= 8px || abs(self.mouse-y - self.pressed-y) >= 8px {
+                self.start-drag();
+            }
+        }
+        clicked => { if !self.drag-started { root.select(self.control-down, self.shift-down); } }
+        double-clicked => { if !self.drag-started && !self.control-down && !self.shift-down { root.paste(); } }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.drag-started = false;
+                self.control-down = event.modifiers.control;
+                self.shift-down = event.modifiers.shift;
+                if !self.control-down && !self.shift-down {
+                    hold.start();
+                    hold.restart();
+                }
+            }
+            if event.kind == PointerEventKind.cancel || (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                hold.stop();
+            }
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                root.context(self.mouse-x, self.mouse-y);
+            }
+        }
+    }
+    hold := Timer {
+        interval: 220ms; running: false;
+        triggered => { hold.stop(); pointer.start-drag(); }
+    }
+}
+
+
+/// The symbol picker's characters (the emoji picker's are in emoji.slint).
+export global Symbols {
+    out property <[CharacterGroup]> groups: [
+        { title: "Math operators and comparisons", glyphs: ["−", "±", "∓", "×", "÷", "⋅", "∙", "∘", "≠", "≈", "≃", "≅", "≡", "≢", "≔", "≜", "∝", "≤", "≥", "≪", "≫", "≲", "≳", "⊕", "⊖", "⊗", "⊘", "⊙", "∞", "√", "∛", "∜", "∑", "∏", "∐", "∣", "∤"] },
+        { title: "Fractions, superscripts and subscripts", glyphs: ["¼", "½", "¾", "⅐", "⅑", "⅒", "⅓", "⅔", "⅕", "⅖", "⅗", "⅘", "⅙", "⅚", "⅛", "⅜", "⅝", "⅞", "⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹", "⁺", "⁻", "ⁿ", "₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉", "₊", "₋"] },
+        { title: "Arrows and shapes", glyphs: ["←", "→", "↑", "↓", "↔", "↕", "↗", "↘", "↖", "↙", "⇒", "⇐", "⇔", "⇑", "⇓", "↵", "↦", "↪", "↩", "⟶", "⟵", "⟷", "⤴", "⤵", "✓", "✗", "★", "☆", "◆", "◇", "○", "●", "□", "■", "△", "▲", "▽", "▼", "♠", "♣", "♥", "♦"] },
+        { title: "Units and currencies", glyphs: ["µ", "ℓ", "℃", "℉", "€", "£", "¥", "¢", "₹", "₩", "₽", "₿", "₱", "₫", "₺", "₴", "₪", "₦", "₡", "₲"] },
+        { title: "Punctuation and typography", glyphs: ["•", "·", "…", "—", "–", "§", "¶", "†", "‡", "«", "»", "‹", "›", "“", "”", "‘", "’", "„", "‚", "©", "®", "™", "№", "※", "¿", "¡", "⁂", "‰", "‱", "′", "″"] },
+        { title: "Calculus and geometry", glyphs: ["∫", "∬", "∭", "∮", "∯", "∰", "∂", "∇", "∆", "Δ", "∠", "∡", "∢", "⊥", "∥", "∦", "⟂", "∟", "°", "⌈", "⌉", "⌊", "⌋", "⟨", "⟩", "‖", "⟦", "⟧"] },
+        { title: "Sets and logic", glyphs: ["∅", "∈", "∉", "∋", "∌", "⊂", "⊃", "⊄", "⊅", "⊆", "⊇", "⊈", "⊉", "∪", "∩", "⋃", "⋂", "∖", "ℕ", "ℤ", "ℚ", "ℝ", "ℂ", "ℙ", "ℵ", "∀", "∃", "∄", "¬", "∧", "∨", "⊻", "⊤", "⊢", "⊣", "⊨", "∴", "∵"] },
+        { title: "Greek letters", glyphs: ["α", "β", "γ", "δ", "ε", "ζ", "η", "θ", "ι", "κ", "λ", "μ", "ν", "ξ", "ο", "π", "ρ", "σ", "ς", "τ", "υ", "φ", "χ", "ψ", "ω", "Γ", "Θ", "Λ", "Ξ", "Π", "Σ", "Φ", "Ψ", "Ω", "ϑ", "ϵ", "ϕ", "ϖ", "ϱ", "ϰ", "ϴ"] },
+    ];
+}
+
+/// One line of the emoji or symbol picker: a group title, or up to a row of characters.
+/// `fonts`: the font family for each glyph ("" for the default).
+export struct CharacterRow { title: string, glyphs: [string], fonts: [string] }
+
+/// The emoji and symbol pickers. Only the rows on screen exist (a ListView over rows that
+/// the app lays out for the current width), so opening and scrolling stay fast with the
+/// software renderer even with over a thousand colour emoji.
+component Characters inherits Rectangle {
+    in property <bool> symbols;
+    // The colour emoji font by name: otherwise a text font with black-and-white emoji
+    // (DejaVu Sans covers U+1F600-1F64F) can win the font fallback.
+    in property <string> emoji-font: "Noto Color Emoji";
+    in property <string> query;
+    in property <int> recent-version;
+    callback choose(string);
+    pure callback rows-for(bool, int, string, int) -> [CharacterRow];
+    border-radius: 20px;
+    border-width: 1px;
+    border-color: Palette.outline-subtle;
+    background: Palette.surface;
+    clip: true;
+    // The full width on a regular screen; on an ultrawide one (wider than 3000 px, such as
+    // 3440 or 5120) a third of it, centered, so the characters stay near the search field.
+    property <length> grid-limit: self.width > 3000px ? self.width / 3 : self.width - 28px;
+    property <int> columns: max(1, floor(root.grid-limit / 43px));
+    // The grid sits in the middle of the panel; titles line up with its first column.
+    property <length> grid-x: (self.width - root.columns * 43px + 3px) / 2;
+    ListView {
+        for row in root.rows-for(root.symbols, root.columns, root.query, root.recent-version) : Rectangle {
+            height: row.title != "" ? 34px : 43px;
+            if row.title != "" : Text {
+                x: root.grid-x; y: 12px; text: row.title; color: Palette.muted; font-size: 13px; font-weight: 600;
+            }
+            for glyph[index] in row.glyphs : Rectangle {
+                x: root.grid-x + index * 43px; y: 0px;
+                width: 40px; height: 40px; border-radius: 12px;
+                background: glyph-tap.has-hover ? Palette.selected : transparent;
+                accessible-role: button;
+                accessible-label: glyph;
+                accessible-action-default => { root.choose(glyph); }
+                Text { text: glyph; font-size: 23px; font-family: root.symbols ? row.fonts[index] : root.emoji-font; color: Palette.text; horizontal-alignment: center; vertical-alignment: center; }
+                glyph-tap := TouchArea { mouse-cursor: pointer; clicked => { root.choose(glyph); } }
+            }
+        }
+    }
+}
+
+export component DragPreview inherits Window {
+    title: "FeatherClip Drag Preview";
+    background: transparent;
+    no-frame: true;
+    in property <image> card;
+    in property <float> card-opacity: 0.76;
+    Image {
+        width: parent.width; height: parent.height;
+        source: root.card; image-fit: fill; opacity: root.card-opacity;
+    }
+    // Drawn here, not taken from the snapshot, so the outline stays crisp and visible
+    // for the whole drag whatever the card looked like when it was grabbed.
+    Rectangle {
+        width: parent.width; height: parent.height;
+        border-radius: 20px; border-width: 2.5px; border-color: Palette.primary;
+        background: transparent;
+    }
+}
+
+export component HistoryWindow inherits Window {
+    title: "FeatherClip Search";
+    in property <float> reveal: 1;
+    preferred-width: 920px;
+    preferred-height: 354px;
+    in property <string> font-family;
+    default-font-family: root.font-family;
+    in property <[bool]> marks;
+    in property <int> marked-count;
+    in property <int> pinned-count;
+    property <length> card-size: max(172px, root.height - 92px);
+    property <length> card-step: card-size + 14px;
+    property <bool> has-divider: root.pinned-count > 0 && root.pinned-count < root.items.length;
+    property <length> divider-gap: root.has-divider ? 14px : 0px;
+    function card-left(index: int) -> length {
+        return 18px + index * root.card-step + (index >= root.pinned-count ? root.divider-gap : 0px);
+    }
+    property <length> entry-menu-width: root.entry-marked && root.marked-count > 1 ? 196px : 164px;
+    property <length> entry-menu-height: root.entry-image ? 226px : 192px;
+    background: transparent;
+    default-font-size: 14px;
+    no-frame: true;
+    always-on-top: true;
+    in property <[HistoryRow]> items;
+    in property <bool> link-previews: true;
+    in property <bool> can-load-more;
+    in property <string> notice;
+    in property <int> scroll-sensitivity: 115;
+    in-out property <bool> menu-open;
+    in-out property <bool> entry-menu-open;
+    out property <int> first-visible: max(0, floor((-cards.content-x - 18px - root.divider-gap) / root.card-step));
+    out property <int> visible-count: ceil(root.width / root.card-step) + 2;
+    callback search(string);
+    callback load-more;
+    callback detail(int);
+    callback copy-image-text(int);
+    callback copy(int);
+    callback cut(int);
+    callback paste(int);
+    callback drag(int, DragGeometry);
+    callback drag-motion(int, int, bool);
+    callback finish-drag;
+    callback toggle-pin(int);
+    callback select-card(int, bool, bool);
+    callback remove-item(int, bool);
+    callback dismiss;
+    callback add-file;
+    callback insert-character(string, bool);
+    pure callback character-rows(bool, int, string, int) -> [CharacterRow];
+    pure callback first-character(bool, string) -> string;
+    // Changes when the recent rows change, so the pickers lay out again.
+    in property <int> recent-version;
+    property <string> character-query;
+    callback cancel-drag;
+    in property <bool> dragging;
+    callback focus-card(int);
+    focus-card(index) => { root.move-selection(index); }
+    callback filter(int);
+    callback show-main;
+    callback focus-search;
+    callback engage-search;
+    callback refresh-previews;
+    changed first-visible => { root.refresh-previews(); }
+    changed visible-count => { root.refresh-previews(); }
+    changed items => {
+        root.selected-index = max(0, min(root.selected-index, root.items.length - 1));
+        cards.content-x = clamp(cards.content-x, cards.width - cards.content-width, 0px);
+    }
+
+    property <int> active-filter;
+    in-out property <int> selected-index;
+    property <int> entry-id;
+    property <bool> entry-pinned;
+    property <bool> entry-image;
+    property <bool> entry-marked;
+    property <length> menu-x;
+    property <length> menu-y;
+    property <int> character-panel;
+
+    // Top bar: brand mark in the left corner, settings in the right corner, and the
+    // search (with its type filter), the panel switcher and Add centred between them.
+    property <length> topbar-width: min(root.width - 2 * (22px + 44px + 18px), 940px);
+    property <length> topbar-left: (root.width - root.topbar-width) / 2;
+    out property <length> search-x: root.topbar-left;
+    out property <length> search-width: max(160px, root.topbar-width - 248px - 42px - 24px);
+    property <length> switcher-x: root.search-x + root.search-width + 12px;
+    property <length> add-x: root.switcher-x + 248px + 12px;
+
+    // Opens the emoji (1) or symbol (2) picker (development snapshots).
+    callback show-panel(int);
+    show-panel(panel) => { root.show-characters(panel); }
+    function show-characters(panel: int) {
+        if root.character-panel == 0 && search-field.text != "" {
+            root.search("");
+        }
+        search-field.text = "";
+        root.character-query = "";
+        root.character-panel = panel;
+        root.menu-open = false;
+        root.entry-menu-open = false;
+        root.in-search = false;
+        root.edit-arrows = false;
+        search-idle.stop();
+        search-field.focus();
+    }
+    property <[{label: string, icon: string, tint: color}]> filters: [
+        { label: "All types", icon: "filter", tint: Palette.muted },
+        { label: "Text", icon: "text", tint: Palette.g-blue },
+        { label: "Link", icon: "link", tint: Palette.g-green },
+        { label: "HTML", icon: "html", tint: Palette.g-yellow },
+        { label: "Image", icon: "image", tint: Palette.g-red },
+        { label: "Files", icon: "file", tint: Palette.primary },
+    ];
+
+    property <bool> in-search;
+    property <bool> edit-arrows;
+    search-idle := Timer {
+        interval: 500ms;
+        running: false;
+        triggered => { root.edit-arrows = false; self.stop(); }
+    }
+
+    focus-search => {
+        if root.character-panel != 0 {
+            search-field.text = "";
+            root.character-query = "";
+        }
+        root.character-panel = 0;
+        root.in-search = false;
+        root.edit-arrows = false;
+        search-idle.stop();
+        search-field.focus();
+    }
+
+    engage-search => {
+        if root.character-panel != 0 { return; }
+        root.in-search = true;
+        root.edit-arrows = true;
+        search-idle.start();
+        search-idle.restart();
+    }
+
+    function handle-navigation(event: KeyEvent) -> EventResult {
+        if event.text == Key.Escape {
+            if root.dragging {
+                root.cancel-drag();
+            } else if root.character-panel != 0 {
+                if search-field.text != "" {
+                    search-field.text = "";
+                    root.character-query = "";
+                } else {
+                    root.character-panel = 0;
+                }
+            } else if root.menu-open || root.entry-menu-open {
+                root.menu-open = false;
+                root.entry-menu-open = false;
+            } else if search-field.text != "" || root.in-search {
+                if search-field.text != "" {
+                    search-field.text = "";
+                    cards.content-x = 0px;
+                    root.selected-index = 0;
+                    root.search("");
+                }
+                root.in-search = false;
+                root.edit-arrows = false;
+                search-idle.stop();
+            } else {
+                root.dismiss();
+            }
+            return accept;
+        }
+        if root.character-panel != 0 {
+            if event.text == Key.Return && root.character-query != "" {
+                let glyph = root.first-character(root.character-panel == 2, root.character-query);
+                if glyph != "" { root.insert-character(glyph, root.character-panel == 2); }
+                return accept;
+            }
+            return reject;
+        }
+        if event.text == Key.Return {
+            if root.items.length > 0 && !root.menu-open && !root.entry-menu-open {
+                root.paste(root.items[root.selected-index].id);
+            }
+            return accept;
+        }
+        if event.text == Key.Delete || event.text == Key.Backspace {
+            if root.menu-open || root.entry-menu-open {
+                return accept;
+            }
+            if root.in-search {
+                return reject;
+            }
+            if !event.repeat && root.items.length > 0 {
+                if root.marks.length == 0 || root.marked-count > 0 {
+                    root.remove-item(root.items[root.selected-index].id, root.marks.length > 0);
+                }
+            }
+            return accept;
+        }
+        if event.text == Key.LeftArrow || event.text == Key.RightArrow
+            || event.text == Key.UpArrow || event.text == Key.DownArrow {
+            if root.in-search && root.edit-arrows {
+                search-idle.restart();
+                if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                    return reject;
+                }
+                let offset = event.text == Key.UpArrow ? 0 : 2147483647;
+                search-field.set-selection-offsets(event.modifiers.shift ? search-field.anchor-position-byte-offset : offset, offset);
+            } else {
+                root.in-search = false;
+                root.navigate-cards(root.selected-index + (event.text == Key.RightArrow || event.text == Key.DownArrow ? 1 : -1), event.modifiers.control, event.modifiers.shift);
+            }
+            return accept;
+        }
+        return reject;
+    }
+
+    function navigate-cards(index: int, control: bool, shift: bool) {
+        if index >= root.items.length && root.can-load-more {
+            root.load-more();
+        }
+        if root.items.length > 0 {
+            let next = clamp(index, 0, root.items.length - 1);
+            if !control || shift {
+                root.select-card(next, control, shift);
+            }
+            root.move-selection(next);
+        }
+    }
+
+    function move-selection(index: int) {
+        if root.items.length == 0 {
+            return;
+        }
+        root.selected-index = clamp(index, 0, root.items.length - 1);
+        let left = root.card-left(root.selected-index);
+        if left + cards.content-x < 18px {
+            cards.content-x = 18px - left;
+        } else if left + root.card-size + cards.content-x > cards.width - 18px {
+            cards.content-x = max(cards.width - cards.content-width, cards.width - root.card-size - 18px - left);
+        }
+    }
+
+    out property <bool> showing-clips: root.character-panel == 0;
+    out property <length> cards-top: cards.y;
+    out property <length> cards-bottom: cards.y + cards.height;
+    callback scroll-history(int);
+    scroll-history(direction) => {
+        root.in-search = false;
+        root.edit-arrows = false;
+        search-idle.stop();
+        if root.marks.length > 0 {
+            root.navigate-cards(root.selected-index + direction, true, false);
+        } else {
+            root.navigate-cards(root.selected-index + direction, false, false);
+        }
+    }
+
+    FocusScope {
+        key-pressed(event) => { root.handle-navigation(event) }
+
+        // Slide up/down animation kept 100% untouched (driven by root.reveal from desktop.rs)
+        Rectangle {
+            y: (1 - root.reveal) * root.height;
+            // Taller than the window so its bottom border sits below the screen edge.
+            width: root.width; height: root.height + 32px;
+            border-top-left-radius: 28px; border-top-right-radius: 28px;
+            border-width: 1px; border-color: Palette.outline-subtle;
+            background: Palette.background.with-alpha(0.97);
+            clip: true;
+
+            // Brand mark in the corner, without a circle behind it (owner's choice).
+            Rectangle {
+                x: 22px; y: 13px; width: 44px; height: 44px;
+                accessible-role: image;
+                accessible-label: "FeatherClip";
+                accessible-description: root.notice;
+                Icon {
+                    x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                    width: 22px; height: 22px;
+                    name: "brand"; tint: Palette.primary;
+                }
+            }
+
+            // Google Search Pill (elevates smoothly on focus)
+            Rectangle {
+                x: root.search-x; y: 14px; width: root.search-width; height: 42px;
+                border-radius: 21px;
+                border-width: root.in-search ? 1.5px : 1px;
+                border-color: root.in-search ? Palette.primary : Palette.outline-subtle;
+                background: root.in-search ? Palette.surface : Palette.surface-container;
+                drop-shadow-color: #0b57d01f;
+                drop-shadow-blur: root.in-search ? 12px : 0px;
+                drop-shadow-offset-y: root.in-search ? 2px : 0px;
+                animate background, border-color, drop-shadow-blur { duration: 180ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+                // The magnifier doubles as the type filter (▾ shows that it opens a menu).
+                filter-button := Rectangle {
+                    x: 4px; y: 4px; width: 54px; height: 34px; border-radius: 17px;
+                    background: root.menu-open || root.active-filter > 0 ? Palette.selected
+                        : (filter-tap.has-hover ? Palette.surface-high : transparent);
+                    animate background { duration: 150ms; easing: ease-out; }
+                    accessible-role: button;
+                    accessible-label: root.active-filter == 0 ? "Filter clipboard types" : "Filter: " + root.filters[root.active-filter].label;
+                    accessible-action-default => { root.menu-open = !root.menu-open; root.entry-menu-open = false; }
+                    Icon {
+                        x: 10px; y: 8px; width: 18px; height: 18px;
+                        name: root.active-filter == 0 ? "search" : root.filters[root.active-filter].icon;
+                        tint: root.active-filter == 0 ? Palette.primary : root.filters[root.active-filter].tint;
+                    }
+                    Text {
+                        x: 31px; y: 0; height: parent.height; text: "▾";
+                        color: root.active-filter > 0 || root.menu-open ? Palette.on-selected : Palette.muted;
+                        font-size: 12px; vertical-alignment: center;
+                    }
+                    filter-tap := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if root.character-panel != 0 { root.character-panel = 0; }
+                            root.menu-open = !root.menu-open;
+                            root.entry-menu-open = false;
+                        }
+                    }
+                }
+                Text {
+                    x: 64px; width: parent.width - 78px; height: parent.height;
+                    visible: search-field.text == "";
+                    text: root.character-panel == 1 ? "Search emoji…" : root.character-panel == 2 ? "Search symbols…" : "Search clipboard";
+                    color: Palette.muted; font-size: 14.5px; vertical-alignment: center;
+                }
+                search-field := TextInput {
+                    x: 64px; y: 0; width: parent.width - 78px; height: parent.height;
+                    color: Palette.text; font-size: 14.5px; vertical-alignment: center; single-line: true;
+                    accessible-label: "Search clipboard";
+                    text-cursor-width: root.in-search || root.character-panel != 0 ? 1.5px : 0px;
+                    key-pressed(event) => { root.handle-navigation(event) }
+                    edited => {
+                        if root.character-panel != 0 {
+                            root.character-query = self.text;
+                            return;
+                        }
+                        root.engage-search();
+                        cards.content-x = 0px;
+                        root.selected-index = 0;
+                        root.search(self.text);
+                    }
+                }
+            }
+
+            // Material 3 Segmented Button Group: Clips | Emoji | Symbols
+            Rectangle {
+                x: root.switcher-x; y: 14px; width: 248px; height: 42px;
+                border-radius: 21px;
+                background: Palette.surface-container;
+                border-width: 1px; border-color: Palette.outline-subtle;
+                HorizontalLayout {
+                    padding: 4px; spacing: 2px;
+                    Rectangle {
+                        horizontal-stretch: 1; border-radius: 17px;
+                        background: root.character-panel == 0 ? Palette.selected : transparent;
+                        animate background { duration: 180ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+                        accessible-role: button; accessible-label: "Clips";
+                        accessible-action-default => { root.show-characters(0); }
+                        Text {
+                            text: root.character-panel == 0 ? "✓ Clips" : "Clips";
+                            color: root.character-panel == 0 ? Palette.on-selected : Palette.muted;
+                            font-size: 12.5px; font-weight: root.character-panel == 0 ? 700 : 500;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.show-characters(0); } }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; border-radius: 17px;
+                        background: root.character-panel == 1 ? Palette.selected : transparent;
+                        animate background { duration: 180ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+                        accessible-role: button; accessible-label: "Emoji";
+                        accessible-action-default => { root.show-characters(1); }
+                        Text {
+                            text: root.character-panel == 1 ? "✓ Emoji" : "Emoji";
+                            color: root.character-panel == 1 ? Palette.on-selected : Palette.muted;
+                            font-size: 12.5px; font-weight: root.character-panel == 1 ? 700 : 500;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.show-characters(1); } }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; border-radius: 17px;
+                        background: root.character-panel == 2 ? Palette.selected : transparent;
+                        animate background { duration: 180ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+                        accessible-role: button; accessible-label: "Symbols";
+                        accessible-action-default => { root.show-characters(2); }
+                        Text {
+                            text: root.character-panel == 2 ? "✓ Symbols" : "Symbols";
+                            color: root.character-panel == 2 ? Palette.on-selected : Palette.muted;
+                            font-size: 12.5px; font-weight: root.character-panel == 2 ? 700 : 500;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.show-characters(2); } }
+                    }
+                }
+            }
+
+            add-tool := IconButton {
+                x: root.add-x; y: 14px; width: 42px; height: 42px;
+                tonal: true; icon: "add"; label: "Add a picture or file"; tint: Palette.primary;
+                clicked => { root.add-file(); }
+            }
+            settings-tool := IconButton {
+                x: root.width - 22px - 44px; y: 13px; width: 44px; height: 44px;
+                tonal: true; icon: "settings"; label: "Settings"; tint: Palette.primary;
+                clicked => { root.show-main(); }
+            }
+
+            cards := Rectangle {
+                visible: root.character-panel == 0;
+                x: 0; y: 66px; width: parent.width; height: max(0px, root.height - self.y - 12px);
+                clip: true;
+                property <length> content-x;
+                property <length> content-width: max(self.width, 36px + root.items.length * root.card-step - 14px + root.divider-gap);
+                if root.has-divider : Rectangle {
+                    x: root.card-left(root.pinned-count) - (14px + root.divider-gap) / 2 + cards.content-x;
+                    y: 16px; height: parent.height - 28px; width: 2px; border-radius: 1px;
+                    background: Palette.primary.with-alpha(0.35);
+                }
+                for slot in min(root.visible-count, max(0, root.items.length - root.first-visible)) : HistoryTile {
+                    property <int> index: root.first-visible + slot;
+                    x: root.card-left(self.index) + cards.content-x;
+                    width: root.card-size; height: cards.height - 8px;
+                    item: root.items[self.index];
+                    link-previews: root.link-previews;
+                    active: root.marks.length == 0 ? self.index == root.selected-index : root.marks[self.index];
+                    select(control, shift) => {
+                        root.select-card(self.index, control, shift);
+                        root.in-search = false;
+                        root.edit-arrows = false;
+                        search-idle.stop();
+                    }
+                    paste => { root.paste(self.item.id); }
+                    drag(grab-x, grab-y) => {
+                        root.select-card(self.index, false, false);
+                        root.drag(self.item.id, {
+                            x: self.x, y: cards.y + (1 - root.reveal) * root.height,
+                            width: self.width, height: self.height,
+                            grab-x: grab-x, grab-y: grab-y,
+                        });
+                    }
+                    context(dx, dy) => {
+                        root.entry-marked = root.marks.length > 0 && root.marks[self.index];
+                        if root.entry-marked {
+                            root.selected-index = self.index;
+                        } else {
+                            root.select-card(self.index, false, false);
+                        }
+                        root.entry-id = self.item.id;
+                        root.entry-pinned = self.item.pinned;
+                        root.entry-image = self.item.kind == "image";
+                        root.menu-x = clamp(self.x + dx, 6px, max(6px, root.width - root.entry-menu-width - 6px));
+                        root.menu-y = clamp(66px + dy, 6px, max(6px, root.height - root.entry-menu-height - 6px));
+                        root.entry-menu-open = true;
+                        root.menu-open = false;
+                    }
+                }
+            }
+
+            if root.character-panel != 0 : Characters {
+                x: 18px; y: 68px; width: parent.width - 36px; height: root.height - self.y - 14px;
+                symbols: root.character-panel == 2;
+                query: root.character-query;
+                recent-version: root.recent-version;
+                rows-for(symbols, columns, query, version) => { return root.character-rows(symbols, columns, query, version); }
+                choose(value) => { root.insert-character(value, root.character-panel == 2); }
+            }
+            if root.character-panel == 0 && root.items.length == 0 : Text {
+                y: 68px; height: root.height - self.y;
+                text: "No matching clipboard items"; color: Palette.muted; font-weight: 600;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+
+            if (add-tool.hovered || settings-tool.hovered)
+                && !root.menu-open && !root.entry-menu-open && !root.dragging : Rectangle {
+                property <string> label: add-tool.hovered ? add-tool.label : settings-tool.label;
+                property <length> tooltip-center: (add-tool.hovered ? add-tool.x : settings-tool.x) + self.parent-offset;
+                property <length> parent-offset: add-tool.hovered ? 21px : 22px;
+                x: clamp(self.tooltip-center - self.width / 2, 8px, parent.width - self.width - 8px);
+                y: 58px;
+                width: tooltip-text.preferred-width + 18px; height: 26px;
+                background: Palette.text;
+                border-radius: 13px;
+                drop-shadow-color: #00000028; drop-shadow-blur: 6px; drop-shadow-offset-y: 2px;
+                tooltip-text := Text {
+                    text: parent.label; color: Palette.surface; font-size: 12px; font-weight: 600;
+                    vertical-alignment: center; horizontal-alignment: center;
+                }
+            }
+
+            if root.menu-open || root.entry-menu-open : TouchArea {
+                clicked => { root.menu-open = false; root.entry-menu-open = false; }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                        root.menu-open = false;
+                        root.entry-menu-open = false;
+                    }
+                }
+            }
+
+            if root.menu-open : Rectangle {
+                x: clamp(root.search-x, 8px, root.width - 156px);
+                y: 62px; width: 150px; height: 232px;
+                border-radius: 18px; border-width: 1px; border-color: Palette.outline-subtle;
+                background: Palette.surface;
+                drop-shadow-color: #0000002c; drop-shadow-blur: 16px; drop-shadow-offset-y: 4px;
+                VerticalLayout {
+                    padding: 6px; spacing: 2px;
+                    for option[index] in root.filters : DockMenuRow {
+                        label: option.label; icon: option.icon; tint: option.tint; selected: root.active-filter == index;
+                        choose => {
+                            root.active-filter = index;
+                            root.menu-open = false;
+                            cards.content-x = 0px;
+                            root.selected-index = 0;
+                            root.filter(index);
+                            search-field.focus();
+                        }
+                    }
+                }
+            }
+
+            if root.entry-menu-open : Rectangle {
+                x: root.menu-x; y: clamp(root.menu-y, 6px, max(6px, root.height - root.entry-menu-height - 6px));
+                width: root.entry-menu-width; height: root.entry-menu-height;
+                border-radius: 18px; border-width: 1px; border-color: Palette.outline-subtle;
+                background: Palette.surface;
+                drop-shadow-color: #0000002c; drop-shadow-blur: 16px; drop-shadow-offset-y: 4px;
+                VerticalLayout {
+                    padding: 6px; spacing: 2px;
+                    DockMenuRow { label: "Copy"; icon: "copy"; choose => { root.entry-menu-open = false; root.copy(root.entry-id); } }
+                    DockMenuRow { label: "Cut"; icon: "cut"; choose => { root.entry-menu-open = false; root.cut(root.entry-id); } }
+                    DockMenuRow { label: root.entry-image ? "Open image" : "Edit"; icon: root.entry-image ? "image" : "edit"; choose => { root.entry-menu-open = false; root.detail(root.entry-id); } }
+                    if root.entry-image : DockMenuRow { label: "Copy text"; icon: "text"; choose => { root.entry-menu-open = false; root.copy-image-text(root.entry-id); } }
+                    DockMenuRow { label: root.entry-pinned ? "Unpin" : "Pin"; icon: "pin"; choose => { root.entry-menu-open = false; root.toggle-pin(root.entry-id); } }
+                    DockMenuRow {
+                        label: root.entry-marked && root.marked-count > 1 ? "Delete selected (" + root.marked-count + ")" : "Delete";
+                        icon: "delete"; tint: Palette.g-red;
+                        choose => { root.entry-menu-open = false; root.remove-item(root.entry-id, root.entry-marked); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component PasteDetail inherits Window {
+    in property <string> font-family;
+    default-font-family: root.font-family;
+    title: "FeatherClip Editor";
+    icon: @image-url("icons/featherclip.png");
+    width: 500px; height: 380px;
+    background: Palette.background;
+    in-out property <string> content;
+    in property <string> heading;
+    in property <bool> editable;
+    in property <image> preview;
+    in property <bool> has-image;
+    callback save(string);
+    callback dismiss;
+    VerticalLayout {
+        padding: 20px; spacing: 14px;
+        Text { text: root.heading; color: Palette.text; font-size: 20px; font-weight: 700; }
+        if root.has-image : Rectangle {
+            vertical-stretch: 1; border-radius: 18px; background: Palette.surface;
+            border-width: 1px; border-color: Palette.outline-subtle; clip: true;
+            Image { width: parent.width; height: parent.height; source: root.preview; image-fit: contain; }
+        }
+        if !root.has-image : Rectangle {
+            vertical-stretch: 1; border-radius: 18px; background: Palette.surface;
+            border-width: 1px; border-color: Palette.outline-subtle; clip: true;
+            ScrollView {
+                x: 14px; y: 14px; width: parent.width - 28px; height: parent.height - 28px;
+                content-width: self.visible-width;
+                TextInput {
+                    text <=> root.content; wrap: word-wrap; read-only: !root.editable;
+                    color: Palette.text; font-size: 14px; width: parent.width;
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            PillButton { label: "Close"; flat: true; height: 40px; clicked => { root.dismiss(); } }
+            if root.editable : PillButton { label: "Save"; primary: true; height: 40px; clicked => { root.save(root.content); } }
+        }
+    }
+}
+
+export component FeatherClipTray inherits SystemTrayIcon {
+    icon: @image-url("icons/featherclip-tray.svg");
+    tooltip: "FeatherClip";
+    title: "FeatherClip";
+    callback show-main;
+    callback show-history;
+    callback toggle-history;
+    callback quit;
+    clicked => { root.toggle-history(); }
+
+    Menu {
+        MenuItem { title: "Open FeatherClip"; activated => { root.show-main(); } }
+        MenuItem { title: "Clipboard History"; activated => { root.show-history(); } }
+        MenuSeparator { }
+        MenuItem { title: "Quit"; activated => { root.quit(); } }
+    }
+}

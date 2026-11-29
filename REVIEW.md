@@ -1,0 +1,273 @@
+# FeatherClip 0.7.2: guide for reviewers
+
+This document is for someone (a person or another AI) who wants to check what changed in 0.7.0, 0.7.1 and 0.7.2 and look for security flaws. It covers what the app is, where the code lives, how to build and test it, what each change touched, the threat model, the network endpoints, and the author's own security findings, both fixed and open.
+
+Older audit: `AUDIT-0.4.0.md`; its findings are fixed or listed there as owner decisions. User-facing release notes: `native/linux/CHANGELOG.md`, which is copied to `android/app/src/main/assets/CHANGELOG.md`.
+
+## 1. What the app is
+
+FeatherClip keeps a searchable clipboard history (text, links, HTML, images, files) and syncs it between the owner's own devices. There is no account and no FeatherClip server.
+
+- **Linux desktop:** Rust and Slint, packaged as a `.deb`, with a GNOME Shell extension for the top bar and paste.
+- **Android:** Kotlin and Jetpack Compose UI over the same Rust core, through JNI. Target device: Galaxy Z Fold 7.
+- **Sync:**
+  - The Noise IK channel runs over TCP (port 24940 by default).
+  - Paired devices exchange addresses and follow each other with an encrypted UDP beacon.
+  - When no direct path works, the same Noise channel is carried over iroh (QUIC). iroh tries hole punching first and falls back to n0's public relays.
+- **OCR:** Tesseract on Linux and ML Kit on Android. The language files are pinned by SHA-256.
+
+## 2. Code map
+
+| Path | What |
+|---|---|
+| `native/core/src/peer_transport.rs` | Noise handshakes: `Noise_IK_25519_ChaChaPoly_BLAKE2s` for sync, `Noise_XXpsk0_…` for pairing, with SPAKE2 turning the 6-character code into the PSK. Record limits; 10 s handshake and 120 s transfer budgets. |
+| `native/core/src/devices.rs` | Device hub: listener and admission control, worker pool, pairing window and code attempts, hello exchange (addresses and iroh id), address learning, beacon, reachability, internet fallback (`via_relay`, `connect_any`). |
+| `native/core/src/relay.rs` | iroh endpoint (`presets::N0`). It accepts only allowed iroh ids and bridges each QUIC stream to the local TCP sync listener. |
+| `native/core/src/beacon.rs` | Private beacon: 16-byte nonce plus 8 slots × 12-byte tags. Only paired devices can recognise it. |
+| `native/core/src/sync.rs` | State-based sync: change log, tombstones (90 days), batches, file chunks. |
+| `native/core/src/history.rs` | SQLite store (0600 files, `secure_delete`, FTS5), clip validation, `remove_where` / `remove_ids`. |
+| `native/core/src/storage.rs` | Cleanup rules (old images, size limit, Clear unpinned) and the new `cleanup-everywhere` option. |
+| `native/core/src/http.rs` | Minimal HTTPS client (rustls with webpki roots, TLS 1.2/1.3). Public addresses only, each redirect hop re-validated. |
+| `native/core/src/link_preview.rs` | Link previews: size and time limits, tracking parameters stripped. |
+| `native/core/src/about.rs` | About text (`DESCRIPTION`) and the library list. `check_libraries` queries crates.io and Maven when the user asks. |
+| `native/desktop/src/app.rs` | Shared desktop app (since step 1 of the macOS port): `App` state, every screen's behaviour, `open_image`, start-up (`run`). |
+| `native/desktop/src/lib.rs` | The `Platform` trait each desktop OS implements, `EventMessage`, `Events`, `Shortcut`. |
+| `native/linux/src/main.rs` | Linux `Platform` (clipboard, paste, dock, tray, D-Bus, cursor-restart timer) and the command line. |
+| `native/linux/src/cursor.rs` | Pointer size and theme for XWayland, plus the new watcher and restart. |
+| `native/desktop/src/characters.rs` | New: rows for the virtualized emoji and symbol pickers. |
+| `native/desktop/src/screens.rs` | Settings and About pages. |
+| `native/desktop/ui/featherclip.slint` | UI. The `Characters` component is now a `ListView`. |
+| `native/linux/package-deb.sh` | Packaging (pixmap, hicolor icons, GNOME extension). |
+| `native/android/src/engine.rs` | JNI operations used by the Android UI. |
+| `android/app/src/main/java/app/featherclip/ui/ImageApps.kt` | New: Android "Open image with" picker (Just once / Always). |
+| `android/app/src/main/java/app/featherclip/ui/Main.kt` | Root UI; `openImage`. |
+| `android/app/src/main/java/app/featherclip/ui/Screens.kt` | Settings, Storage and About pages. |
+| `android/app/src/main/AndroidManifest.xml` | Permissions, exported components, FileProvider, `<queries>`. |
+| `android/app/src/main/res/xml/file_paths.xml` | FileProvider roots. |
+| `assets/icon/featherclip.svg`, `assets/icon/featherclip-topbar.svg` | The owner's icon artwork, unmodified (byte-identical to what was supplied). |
+| `tools/icons/render-icons.js` | Renders every icon from those two SVGs. |
+
+## 3. Build and test
+
+All paths are relative to the repository root. On the owner's machine an env script sets `JAVA_HOME`, `ANDROID_HOME` and the cache folders first; elsewhere, set those yourself.
+
+```sh
+# Linux (Docker, arm64): lints and tests
+./build/check-linux.sh "cargo clippy --locked -p featherclip -p featherclip-desktop -p featherclip-core --all-targets -- -D warnings"
+./build/check-linux.sh "cargo test --locked -p featherclip-core -p featherclip-desktop -p featherclip"
+# Release .deb (also runs the tests and a path-leak count): native/dist/featherclip_<version>_arm64.deb
+./build/release.sh arm64
+# Internet relay test (needs network): from native/
+CARGO_TARGET_DIR=../build/mac-target cargo test -p featherclip-core --lib relay -- --ignored
+# Android APK (cargo-ndk, then Gradle); copies the APK to ~/Downloads
+./tools/build-android.sh
+# Icons, rendered from assets/icon
+cd tools/icons && npm ci && node render-icons.js   # needs Playwright's Chromium
+```
+
+State at hand-off (2026-11-26):
+
+- Clippy is clean with `-D warnings --all-targets`.
+- Tests: core 27 passed (2 ignored: internet only), Linux 14 passed.
+- The Android release build succeeded; shares checked on the API 36 emulator.
+- 0.7.2 is installed and running on the owner's laptop.
+- The 0.7.2 release files (not in this bundle):
+
+| File | SHA-256 |
+|---|---|
+| `featherclip_0.7.2_arm64.deb` | `2e64b9f3941026f45b38e8c02c07c4d591c2303340638bc439fd893a503d892d` |
+| `FeatherClip-0.7.2-android-arm64.apk` | `5199bd75a0b6c8837d548cc14581e820fc1303fdf75b035ad2203595efa7aadf` |
+
+There is no git history in this bundle (the changes are not committed, by the owner's choice). Section 4 lists every changed file.
+
+## 4. Changes
+
+### Unreleased: macOS port, steps 5 and 6 (OCR, files, sound, app bundle, drag-out)
+
+Step 4 needed no code: the owner confirmed that pairing and sync between the Mac and the other devices work.
+
+| Change | Where | Verified |
+|---|---|---|
+| OCR with Apple Vision (`VNRecognizeTextRequest`, accurate level, language correction), offline; the shared languages map to Vision names (eng en-US, por pt-BR, spa es-ES, fra fr-FR, rus ru-RU, chi_sim zh-Hans), all available, so no download buttons show. | `macos/src/ocr.rs` | A copied screenshot was recognized automatically |
+| + › Add file and Settings › Files › folder: `NSOpenPanel` run on the main queue (`dispatch2`) from the worker thread. | `macos/src/files.rs` | |
+| Sync chime with `afplay`. macOS gives apps no Do Not Disturb status, so the sound plays whenever the setting is on. | `macos/src/files.rs` | |
+| Drag a card into another app with `NSDraggingSession`: text as a string, images as a PNG named like the clip in a private 0700 "view-" folder (0600, removed after ten minutes or at start), files as their file. The drag image is the card (`card_snapshot`, moved from Linux `desktop.rs` to the shared `dock.rs`). The history window closes after a drop. | `macos/src/drag.rs`, `desktop/src/dock.rs`, `linux/src/desktop.rs` | Simulated mouse drags into a Finder window made a text clipping and the PNG |
+| App icon: `render-icons.js --macos` renders `assets/icon/featherclip.svg` (unchanged) on Apple's 824/1024 grid at 16 to 1024 px and packs `native/macos/FeatherClip.icns` with `iconutil`. `CHROMIUM=<path>` lets the script use an existing Chromium. | `tools/icons/render-icons.js`, `native/macos/FeatherClip.icns` | Icon checked visually |
+| `tools/build-macos.sh`: locked release build for `aarch64-apple-darwin`, `FeatherClip.app` (bundle id `app.featherclip`, `LSUIElement`, `LSMinimumSystemVersion` 14.0, local network usage text, icon, Liberation Sans licence), signed with the self-signed "FeatherClip Dev" identity (hardened runtime), and `native/dist/FeatherClip-<version>-macos-arm64.dmg` (APFS, with an Applications link). No Developer ID or notarization (owner's Apple account). Deviation from `MACOS.md`: Liberation Sans stays compiled into the binary rather than loaded from `Resources/fonts`. | `tools/build-macos.sh` | `codesign --verify --strict` and `hdiutil verify` pass |
+| Menu bar icon: a left click opens or closes the history, a right click (or Control-click) shows the menu (owner's request). The click first takes the focus from the history, which closes it, so a click within 500 ms of that close keeps it closed. | `macos/src/status.rs`, `macos/src/dock.rs` `open_or_just_closed` | Simulated left and right clicks on the installed app |
+| Fixed a crash (`RefCell already mutably borrowed`) when the history opened from the menu bar: the dock state borrow is released before the window is shown and focused, since that delivers window events at once. | `macos/src/dock.rs` `set_open` | Same test, no crash |
+| Smoother history slide without the black bar (owner's report): the history window is transparent, and instead of Slint redrawing the full-width window at every frame (software renderer, about 10240 by 700 pixels at Retina scale) the window itself moves, a step every 8 ms (ease-out up, ease-in down, 190 ms); `reveal` stays at 1 on macOS. Slint creates the native window a moment after `show`, so the slide waits for it. If another display lies below the screen, the window fades instead. The window keeps 4 points on screen at the start (AppKit drops the focus of a window entirely off screen), and the search field takes the keyboard when the window gains the focus, so Escape and typing work from the first opening. A first attempt with Core Animation (`NSAnimationContext`) did not move the window and was replaced. | `macos/src/dock.rs`, `macos/src/appkit.rs` `slid_out_frame` | Window positions sampled during the slide (for example 1376, 1257, 1229, 1158 … 1086); open, Escape and menu bar toggles on the installed app |
+| History window corners were black (owner's report): the software renderer's surface is opaque, so the window is made non-opaque with a clear background and its layer-backed content view is clipped to 28 pt top corners (`cornerRadius`, `maskedCorners`, `masksToBounds`), matching the card. | `macos/src/appkit.rs` `make_panel`, `macos/Cargo.toml` (`NSColor`) | Needs the owner's eyes (no screen capture yet) |
+| Emoji and symbol pickers (owner's requests, shared with Linux): the grid fills the window on a regular screen and takes the middle third on an ultrawide one (window wider than 3000 px), centered; the search field now searches the open picker by name (CLDR names and shortcodes from the `emojis` crate, Unicode names from `unicode_names2`, every word must match) and Return inserts the first match, Escape clears the search first; symbol groups ordered Math, Fractions, Arrows, Units, then punctuation, calculus, sets and Greek; a "Most recent" first row per picker (up to 64 kept in the `recent-emoji` / `recent-symbols` values), switchable in Settings › Search window › "Show most recent emoji and symbols" (`character-recents`, on by default). | `desktop/src/characters.rs`, `desktop/ui/featherclip.slint`, `desktop/src/app.rs`, `desktop/src/screens.rs`, `desktop/Cargo.toml`, `macos/src/snapshot.rs` (emoji and symbol snapshots) | Unit tests (search, recent row), snapshots, Linux clippy and tests |
+| History window, owner's requests (shared with Linux): a "Files" entry in the type filter (filter 5, `Kind::File`; menu 232 px tall); no circle behind the brand mark; "Copy text" on an image copies the text the automatic pass found, and when there is none reads the image again more thoroughly (`Platform::recognize_text_thorough`: images under 2000 px enlarged twice; Vision with `minimumTextHeight` 0 and language detection; Tesseract with `--psm 11`) and keeps the result for search (`set_ocr_text`). | `desktop/ui/featherclip.slint`, `desktop/src/app.rs`, `desktop/src/lib.rs`, `macos/src/ocr.rs`, `macos/src/main.rs`, `linux/src/ocr.rs`, `linux/src/main.rs`, `macos/Cargo.toml` (text drawing features for the OCR test) | Vision test (ignored by default, about 25 s) reads normal and 7 pt text; Linux clippy and tests |
+| Symbol picker gaps on macOS (owner's report): the software renderer draws a glyph with one font and Liberation Sans lacks about 140 of the symbols, which showed as blank cells. `Platform::symbol_font` (default "" on Linux, where fontconfig falls back per character) picks for each symbol the first of Helvetica Neue, Apple Symbols, STIX Two Math, Arial Unicode MS and Menlo that has it (Core Text glyph lookup), else Core Text's fallback if it is a visible font; symbols no font has are left out. `CharacterRow` gained `fonts`. The grid stays centered with rows aligned left. | `macos/src/fonts.rs`, `macos/src/main.rs`, `macos/Cargo.toml` (`objc2-core-text`), `desktop/src/characters.rs`, `desktop/src/lib.rs`, `desktop/src/app.rs`, `desktop/ui/featherclip.slint` | Snapshot of the symbol picker shows every symbol; unit test |
+| App icon on macOS 26 framed in a gray square, sidebar logo soft (owner's report): new Icon Composer file `native/macos/FeatherClip.icon` (automatic blue gradient fill plus the white glyph from `desktop/ui/icons/brand.svg`; `assets/icon` untouched) compiled by `build-macos.sh` with Xcode's `actool` into `Assets.car` and `FeatherClip.icns`, `CFBundleIconName` added; without Xcode the prebuilt .icns is used. The sidebar logo is drawn by Slint (gradient squircle plus the glyph) instead of the detailed icon at 28 px (shared with Linux). | `native/macos/FeatherClip.icon`, `tools/build-macos.sh`, `desktop/ui/featherclip.slint` | `NSWorkspace` icon for the installed app shows the full icon; sidebar snapshot. Linux checks not rerun after this change |
+| Menu-bar app: regular activation policy (Dock icon, app menu) while the main window shows, accessory when it hides. | `macos/src/appkit.rs` `follow_main_window` | |
+
+### Unreleased: macOS port, step 3 (clipboard, paste, shortcuts, menu bar, login)
+
+| Change | Where | Verified |
+|---|---|---|
+| Pasteboard watcher: `changeCount` read every 0.5 s (backing off to 2 s; at once when the history window opens). Records plain text, else HTML (visible text), else PNG or TIFF (converted with `NSBitmapImageRep`). Skips offers marked `org.nspasteboard.ConcealedType`, `TransientType` or `AutoGeneratedType`, and copied files (`public.file-url`). FeatherClip's quiet writes (cut, received clips, paste without recording) carry `TransientType`, so neither FeatherClip nor other clipboard managers record them. Deviation from `MACOS.md`: 0.5–2 s instead of the Linux 0.9–4 s, since reading `changeCount` costs nothing. | `macos/src/pasteboard.rs` | Text, link and PNG copies recorded (checked in the database); poll schedule test |
+| Copy, cut and paste: paste writes the pasteboard, closes the history window, activates the app that was in front when it opened (`NSWorkspace.frontmostApplication`), then presses ⌘V with `CGEventPost`. Without Accessibility it copies and says "Copied to clipboard. Press ⌘V to paste." | `macos/src/main.rs`, `dock.rs` | Owner to try on the Mac |
+| Shortcuts through one event tap (Accessibility): holding ⌘V longer than the hold time opens the history window, a shorter ⌘V is replayed on key-up so it still pastes (owner decision); the optional key shortcut from the capture dialog is matched by ANSI key code. Settings › Shortcuts: "Hold ⌘V to open" (on by default) and "Hold time" (300–1000 ms, step 50, default 500). FeatherClip's own synthetic keys carry a marker so the tap lets them through. Deviation from `MACOS.md`: no `global-hotkey` crate, since the tap is needed for the hold anyway. | `macos/src/keyboard.rs`, `shortcut.rs` | Tap decisions unit-tested (quick tap pastes, hold opens, key-up swallowed, switch off, key shortcut); owner to try |
+| Plain ⌘V can no longer be saved as the key shortcut (it made a quick ⌘V open the history instead of pasting, found by the owner); a ⌘V saved earlier is ignored, and the dialog points to "Hold ⌘V to open". | `macos/src/shortcut.rs`, `main.rs set_shortcut` | Simulated key presses: a 0.1 s ⌘V leaves the window closed, a 0.8 s hold opens it; unit test |
+| Holding ⌘V through remote input (RustDesk sends repeats without the autorepeat flag, found in the owner's key log) restarted the hold on every repeat, so it opened only sometimes. A ⌘V key-down within 750 ms of the previous one, with no key-up between, now counts as a repeat. `FEATHERCLIP_DEBUG=1` logs tap decisions, the hold timer and history-window events to stderr. | `macos/src/keyboard.rs`, `main.rs debug!` | Unit test; simulated remote-style holds (key-downs every 30 ms) open the window |
+| Shortcut capture on macOS: Slint reports ⌘ as "control" and ⌃ as "meta"; ⌥ letters and digits typed as other characters (⌥V = √) are mapped back to their key. | `macos/src/shortcut.rs` | Unit test |
+| Settings › Automatic paste switch on macOS: shows whether Accessibility is granted, asks macOS for it or opens Privacy & Security › Accessibility; the row follows changes made there. macOS also asks once at start while hold ⌘V is on and access is missing. | `macos/src/main.rs`, `keyboard.rs` | |
+| Shared: `Platform::PASTE_ACCESS_LABEL`, `shortcut_rows`, `shortcut_summary` (Settings shows "Hold ⌘V" when no key shortcut is set) and `preference_changed`; the switch key is now `paste-access`; `screens::toggle`, `number` and `BLUE` are public for platform rows. Linux keeps its rows and labels. | `desktop/src/lib.rs`, `screens.rs`, `app.rs`, `linux/src/main.rs` | Linux clippy and tests |
+| Single instance: Unix socket (0600) in the per-user temporary folder, named after the data folder; commands `OpenMain`, `ToggleHistory`, `Ping`. A later launch hands over its request and exits. Deviation from `MACOS.md`: the temporary folder instead of the data folder, because socket paths are limited to 104 bytes. | `macos/src/commands.rs` | `--toggle-history` from a second launch opened the history window and exited |
+| Menu bar icon: own `NSStatusItem` with the top-bar icon as an 18 pt template image and the menu Open FeatherClip, Clipboard History, Quit FeatherClip. Slint's `SystemTrayIcon` on macOS draws the image untinted (white on a light menu bar) and shows its title as text, so it stays hidden here (`native_tray`). | `macos/src/status.rs` | |
+| Launch at login with `SMAppService.mainAppService`. | `macos/src/login.rs` | |
+
+### Unreleased: macOS port, step 2 (both windows open)
+
+A new `native/macos` crate (`featherclip-macos`) runs the shared desktop app on macOS. Only the windows work so far; clipboard, paste, shortcut, menu bar, launch at login, file chooser, OCR and chime report "Not available on macOS yet" until steps 3 to 5.
+
+| Change | Where | Verified |
+|---|---|---|
+| `struct MacOs` implements `Platform`: device name from `scutil --get ComputerName`, system name from `sw_vers`, "macOS · Apple silicon", theme from winit `ThemeChanged` plus a check once the window exists, `open` for files, viewer copies in `~/Library/Caches/FeatherClip/open`. | `macos/src/main.rs` | Devices page shows the Mac's name and "macOS · Apple silicon" |
+| Main window: transparent title bar, full-size content, hidden title, so the traffic lights sit on the sidebar (`DESIGN.md` §6). History window: borderless, not resizable, always on top, no shadow; full width at the bottom of the screen with the pointer, joins all Spaces and full-screen apps, stays out of ⌘Tab; same 190 ms reveal as Linux; closes on focus loss, Escape and the close button. | `macos/src/dock.rs`, `macos/src/appkit.rs` | Both windows open on the Mac Studio; AppKit-to-winit coordinate test |
+| Scrolling, pointer tracking and search clicks of the history window moved from Linux into the shared `dock::HistoryInput`, so both platforms use the same code. | `desktop/src/dock.rs`, `linux/src/desktop.rs` | Scroll tests moved with it (desktop 4 tests) |
+| Liberation Sans (1.07.4, GPLv2 with font exception, `desktop/fonts/LICENSE.txt`) bundled and registered at start, so text has the Linux metrics. | `desktop/fonts/`, `macos/src/main.rs register_fonts` | Text in the screenshots is Liberation Sans |
+| Shortcut type for macOS: key plus ⌘⌃⌥⇧, labels like "⌥⌘V". Unset by default; the hold-⌘V default comes in step 3. | `macos/src/shortcut.rs` | Unit test |
+| Data in `~/Library/Application Support/FeatherClip` on macOS (XDG folders elsewhere, unchanged). | `core/src/history.rs`, `core/src/storage.rs` | Linux tests unchanged |
+| Sidebar logo drawn from `icons/featherclip.svg` (the unchanged copy of `assets/icon/featherclip.svg`) instead of the 512 px PNG, which the renderer shrank to 28 px with jagged edges; crisp at any display scale, Linux included. | `desktop/ui/featherclip.slint` (sidebar `Image`) | Owner noticed the low-resolution logo on the Mac; snapshot before/after in `build/step2/compare/logo.png` |
+| Development aid: `FEATHERCLIP_SNAPSHOTS=<folder>` renders the main screens and the history window in light and dark to PNGs at the sizes of `docs/design/screens`, then quits (no Screen Recording permission needed). | `macos/src/snapshot.rs` | 14 PNGs; compared side by side with `docs/design/screens` in `build/step2/compare/` |
+
+Visual check: layout, colours, icons, spacing and sizes match the references in light and dark. Differences come from the data (empty history, no paired devices, shortcut "Not set", launch at login off) and from the font: the references were rendered on the Mac without Liberation Sans, so a few lines wrap differently. Not yet checked on screen: the traffic lights over the sidebar and the history window's rounded top corners (needs Screen Recording).
+
+### Unreleased: macOS port, step 1 (shared desktop crate)
+
+No behaviour change. The platform-neutral half of the Linux app moved into a new crate so the macOS app can reuse it instead of copying `main.rs` (`MACOS.md` §2, step 1).
+
+| Change | Where | Verified |
+|---|---|---|
+| New workspace crate `featherclip-desktop`: compiles `featherclip.slint` (moved with its icons and `emoji.slint` from `native/linux/ui/`), and holds `screens.rs`, `characters.rs`, `previews.rs` (moved unchanged apart from paths) and `app.rs` (the `App` struct, its methods and start-up, moved from Linux `main.rs`). | `native/desktop/`, `native/Cargo.toml` members | Clippy `-D warnings --all-targets` clean (Linux container) |
+| `Platform` trait for what each OS provides: clipboard copy/cut/paste and paste permission, history window (create, toggle, close, drag), shortcut, single-instance commands, tray, launch at login, theme, file chooser, open file, viewer folder, chime, OCR engine. `Shortcut` trait for the stored/captured binding. `EventMessage` is now generic over the shortcut type; `WaylandPasteAccess` is renamed `PasteAccess`. | `desktop/src/lib.rs` | Linux implements every method by delegating to its existing modules |
+| `screens::groups` takes a `PlatformRows` (system name, launch at login, shortcut label, paste switch, libraries group) instead of reading `autostart` and `shortcuts` itself. | `desktop/src/screens.rs` | Same rows as before |
+| Image helpers (`decode_image`, `image_clip`, `image_from_file`) moved from `clipboard.rs` to `desktop/src/images.rs`; scroll-sensitivity constants and `SHORTCUT_PREFERENCE` to `desktop/src/lib.rs`. | `linux/src/clipboard.rs`, `desktop.rs`, `shortcuts.rs` | |
+| Linux `main.rs` (2,314 → about 420 lines) now holds `struct Linux` (implements `Platform`), the pointer-size restart hook and the command line; `HistoryDock::new()` still picks the Slint backend before any window exists. | `linux/src/main.rs` | Tests: Linux 13 + desktop 1 (the characters test moved) + core 27 passed, 2 ignored, as before |
+| Paths updated: `.deb` icons, preview tool, icon/mockup/emoji generators, release test command (`-p featherclip-desktop`). `tools/libraries.py` lists the desktop crate's dependencies under "Linux app" (not rerun; `libraries.json` unchanged). | `linux/package-deb.sh`, `tools/`, `build/` | Preview renders byte-identical to the baseline (17 PNGs); `.deb` built with `build/release.sh arm64` |
+
+### 0.7.2 (fixes from two external reviews)
+
+Two independent reviews of the 0.7.1 bundle were assessed against the source. One supplied a revised source tree, which was merged after review; the rest was implemented here. Deliberately not taken: porting anything from CrossPaste (owner rule), the share confirmation dialog (owner decision: shares add straight away), and the reviewer's build script (it dropped the owner's environment script and the `~/Downloads` APK copy).
+
+| Change | Where | Origin |
+|---|---|---|
+| One bounded image decoder for every path: 48 MiB decoder budget and raster, pixel count checked from the header before decoding; fingerprinting falls back to hashing the bytes | `history.rs decode_clip_image`, `engine.rs to_png`, `clipboard.rs`, Android `Ocr.kt` | Both reviews (N1); test `refuses_images_whose_header_claims_too_many_pixels` |
+| Android shares: SEND only, MIME checked, image read only via a read grant from the sender (not FeatherClip's own media permission), I/O off the UI thread, **no confirmation** | `ShareActivity.kt`, `Images.hasReadGrant` | Review 2, dialog removed here; verified on the emulator: share from Gallery added, ungranted URI refused |
+| Unique FileProvider path per Open image; provider roots narrowed to `Download/` and `Documents/` plus cache folders | `ui/Main.kt`, `file_paths.xml` | Review 2 (S7, S8) |
+| Image picker uses API-31 calls (crashed on Android 12) and validates "Always" without rendering icons | `ImageApps.kt` | Review 2 |
+| Bounded staging copy when adding files | `Images.copyLimited`, `ui/Main.kt` | Both (N7) |
+| Beacon: nonce cached only after the MAC verifies; no 200 ms wakeup loop without paired keys | `devices.rs run_beacon` | Both (N2) + review 2 |
+| Beacon source address is only a hint, tried on the next connection and stored after a Noise handshake there succeeds; port taken from the paired identity | `devices.rs beacon_hints`, `Hub::connect` | Review 1 (N3), implemented here |
+| Relay: 16 concurrent sessions, 6 bridged streams, handshake timeout, allow-list rechecked per stream | `relay.rs` | Both (N4, S2) |
+| Relay start no longer holds `internet` (blocked `via_relay` on the listener for up to 5 s) | `devices.rs want_internet` | Review 1 (N4), implemented here |
+| Pairing: failed attempt makes the next wait 2 s (not holding the window busy); closes after 20 failures instead of 3 (each attempt has a fresh 6-character code) | `devices.rs show_code`, `MAX_FAILED_CODES`, `FAILED_CODE_PAUSE` | Review 1 (N5), implemented here; existing pairing test runs with 3 / 50 ms under `cfg(test)` |
+| Cleanup selection, pin check, delete and tombstones in one transaction | `storage.rs` | Both (S9); test `cleanup_keeps_file_deletions_local_and_pins_intact` |
+| Received/imported files published with no-overwrite and retry; partial files 0600 in 0700 folders with `O_NOFOLLOW` | `files.rs publish`, `sync.rs fetch_file` | Review 2 (N6); collision test |
+| Peer clock more than a day ahead is refused without acknowledgment | `sync.rs` | Review 2 |
+| HTTP: one deadline across redirects; library check HTTPS-only to its three hosts | `http.rs`, `about.rs` | Both (N8, S11) |
+| Hub shutdown wakes UDP and hello workers and waits briefly for the sockets | `devices.rs Devices::stop` | Review 2 |
+| `connect_any` skips attempts not yet started once one address answers | `devices.rs` | Review 1 |
+| Desktop: online-status timer only while Devices shows; pointer check only after the watcher reports a change; restart prefers the installed binary after an upgrade | `main.rs` (`TIMERS`, `watch_peers`), `cursor.rs` | Review 1 (S10), implemented here |
+| Linux viewer copies expire while running and are swept at start | `main.rs` | Review 2 (S6) |
+| Desktop history window: brand mark in a tonal circle matching the + and Settings buttons | `featherclip.slint` | Owner request |
+| Removed: 11 unused icons, stray `libiroh*.so` (and `build-android.sh` now copies only `libfeatherclip.so`), unused `ACCESS_WIFI_STATE` / `WAKE_LOCK`, BootReceiver no longer exported, unused export function | various | Both |
+
+Not done, by design or pending a decision: native Wayland clipboard observation (GNOME 51 offers no data-control protocol; checked on the owner's laptop), at-rest encryption, first-run privacy choices, lazy payload loading, keyboard navigation work, stable iroh id (S1).
+
+### 0.7.1
+
+| Change | Where | Verified |
+|---|---|---|
+| New icons from the two SVGs, unmodified. Linux: window, sidebar, pixmap, hicolor scalable and 512 px icons, and the GNOME top-bar tray (white mark). Android: launcher (adaptive: the full artwork scaled so the launcher mask cuts inside its blue rim, on a matching gradient background), themed (monochrome) icon, in-app logo, and status-bar notification icon (vector conversion of the top-bar SVG). | `tools/icons/render-icons.js`, `native/linux/ui/icons/`, `android/app/src/main/res/` | Emulator launcher and About; `.deb` installs `/usr/share/icons/hicolor/scalable/apps/featherclip.svg` |
+| About starts with a description of the app. | `about.rs DESCRIPTION`, `screens.rs`, `Screens.kt AboutPage`, `engine.rs` op `about` | Emulator |
+| "Remove cleaned-up clips on other devices" (default off). Automatic cleanup and Clear unpinned turn into synced deletes (tombstone plus change log). File clips stay local-only. | `storage.rs remove()`, `history.rs remove_ids`, `engine.rs`, `screens.rs`, `Screens.kt StoragePage` | Unit test `cleanup_deletes_everywhere_only_when_chosen`; emulator UI |
+| Updates page and update checks removed (installs come from stores and package managers). | `featherclip.slint`, `main.rs`, `Main.kt` | Builds; emulator drawer |
+| Android: Import/Export removed from Storage, and the JNI `import` / `export` ops removed. The Linux CLI `--import` remains. | `Screens.kt`, `engine.rs` | Emulator |
+| Android: own image-app picker with Just once / Always. "Always" stores a `ComponentName` in private SharedPreferences (`featherclip-ui` / `image-app`), and it is used only while that component still resolves `ACTION_VIEW image/png`. Settings › Open images with shows the choice; tapping it resets to Ask every time. `<queries>` added for `ACTION_VIEW image/*`. | `ImageApps.kt`, `Main.kt openImage`, `AppState.kt imageChoice`, `Screens.kt`, Manifest | Emulator: picker shown, Always opened Gallery directly the next time, reset worked |
+| Desktop: emoji and symbol pickers virtualized. Rust lays out rows per (picker, columns) once and caches them; a `ListView` creates only the visible rows. Before, the panel built 1,180 Rectangle + Text + TouchArea trees each time it opened, all drawn by the software renderer. | `characters.rs`, `featherclip.slint Characters`, `Symbols` global | Unit test `wraps_each_group_to_the_columns`. On-device timing not measured: the owner was using the laptop at the time. |
+| Desktop: Open image writes to `$XDG_CACHE_HOME/featherclip/open` (default `~/.cache/featherclip/open`; folder 0700, files 0600, copies older than 10 min removed), not `/run/user/1000/featherclip-open`. Loupe's AppArmor profile denies `/run/user/**`, which caused the "Permission denied" error. | `main.rs open_image` | AppArmor denial found in the journal; the new path is allowed by the profile (`owner @{HOME}/.cache/**`) |
+| Desktop: pointer shrinking. At login, FeatherClip waits up to 4 s for gnome-settings-daemon to publish `Xcursor.size` / `Xft.dpi`, instead of falling back to the logical Wayland size. A watcher thread follows root `RESOURCE_MANAGER` changes. If the desktop's pointer no longer matches the one loaded at start, the app re-execs `/proc/self/exe --background` the next time none of its windows is visible and no file chooser is open. | `cursor.rs`, `main.rs` (cursor timer, `App::any_window_visible`) | Builds and lints. The root cause is inferred (libXcursor and winit read the size once); the trigger was not reproduced. |
+| Clippy clean-ups for the newer toolchain (no behaviour change). | `devices.rs`, `peer_transport.rs`, `history.rs`, `examples/node.rs`, `screens.rs` | Tests |
+
+### 0.7.0 (previous round, same session)
+
+- Sync addresses: all of a device's addresses are exchanged in the hello and tried in parallel (`connect_any`).
+- Internet sync through iroh (`relay.rs`), on by default (Settings › Sync over the internet).
+- Online and offline status from real answers.
+- Library update check in About › Libraries.
+- No sound while Do Not Disturb is on.
+- Colour-only emoji set (`tools/emoji.py`).
+- Desktop Open image and drag names.
+- Android: grid layout, Open image, clear the system clipboard on delete, no multicast lock (`CHANGE_NETWORK_STATE` added).
+
+## 5. Threat model
+
+**Assets:**
+
+- Clipboard history: may hold passwords, tokens and personal data.
+- Device private keys (pairing and sync identity).
+- The list of paired devices and their addresses.
+
+**Trust boundaries:**
+
+1. **Network attacker (LAN or internet):**
+   - Can reach the TCP listener (all interfaces), the UDP beacon port, and the iroh endpoint while it runs.
+   - Must not read or alter clips, impersonate a device, or exhaust the app.
+2. **n0 relays and the address lookup (`dns.iroh.link`):** they are honest-but-curious infrastructure. They see endpoint ids, IP addresses and timing, never plaintext. Noise IK runs end-to-end inside QUIC, keyed by device keys pinned at pairing.
+3. **Paired devices:** they are fully trusted for clip content, and a compromised paired device can add, alter or delete clips everywhere. The new cleanup-everywhere option gives no paired device any new power: synced deletes already existed.
+4. **Other apps on the same device:**
+   - Android: sandboxing applies. Exposed surfaces are the exported MainActivity, ShareActivity (SEND text and images), the CaptureService (guarded by `BIND_ACCESSIBILITY_SERVICE`), BootReceiver, and per-URI FileProvider grants.
+   - Linux: same-user processes are trusted by the OS model (they can read `~/.local/share/featherclip` anyway).
+5. **Remote web content:** link previews and library-check responses are untrusted input (size and time limited, address checked).
+
+**Network endpoints contacted:**
+
+| Endpoint | When | What is sent |
+|---|---|---|
+| Paired devices' addresses (TCP 24940, UDP beacon) | Sync | Noise-encrypted records; the beacon carries only MAC tags |
+| `use1-1`, `usw1-1`, `euc1-1`, `aps1-1` `.relay.n0.iroh.link` | Only while a paired device is out of direct reach and Sync over the internet is on | QUIC carrying the Noise channel; iroh endpoint id |
+| `dns.iroh.link` (pkarr) | Same | Publishes this endpoint's home relay URL under its endpoint id; looks up peers |
+| Any public URL in a copied link | Link previews | Plain GET, generic User-Agent "FeatherClip Link Preview" |
+| `crates.io`, `repo1.maven.org`, `dl.google.com` | Only when the user presses About › Libraries › Check | Library names; User-Agent "FeatherClip (library update check)" |
+| `raw.githubusercontent.com/tesseract-ocr/tessdata_fast/<commit>` | First OCR in a language | Download, SHA-256 pinned |
+
+## 6. Security review of this round
+
+Severity is the author's estimate. Items marked **Open** were not changed; they are owner decisions or follow-ups.
+
+| # | Severity | Area | Finding | Status |
+|---|---|---|---|---|
+| S1 | Medium (privacy) | `relay.rs` | The iroh endpoint id is derived deterministically from the device key (`blake3::derive_key("FeatherClip 3 internet endpoint key", …)`). It is stable forever, and it is published to `dns.iroh.link` together with the home relay. n0 (or anyone watching the lookup service) can link the device across networks and see when it is online. The relays also see both peers' IPs. | **Open.** Options: rotate the iroh key (for example per day, derived with a date and announced in the hello), self-host a relay and DNS, or keep the internet route off by default. |
+| S2 | Low | `devices.rs` listener | Connections bridged from the relay share 127.0.0.1 and get `Ticket::unlimited`, bypassing the 3-per-address limit. Only ids on the allow-list (paired devices) get through iroh, so only a paired device can use this to fill the 6 workers and the queue of 16. | Accepted; a paired device is trusted (boundary 3). |
+| S3 | Low | `devices.rs` `via_relay` | Exemption is decided by the exact source `SocketAddr` of sockets the bridge itself bound (`Relay::carries`). Another local process cannot claim an address the bridge holds. Without relay it gets ordinary per-address admission and must still pass Noise IK. The blanket loopback exemption exists only under `cfg(test)`. | Verified |
+| S4 | Low | `relay.rs` allow-list | Incoming iroh connections are checked against `allowed(remote_id)` before any stream is accepted. The iroh id is not bound to the Noise static key, so paired device A could present B's traffic. Noise IK still authenticates the actual device key afterwards, so this grants nothing beyond being paired. | Verified |
+| S5 | Info | `devices.rs` hello | Hello messages are capped at `MAX_HELLO_BYTES = 4096`, at most `MAX_ADDRESSES = 8` addresses, and names at 32 characters. Learned addresses come only from authenticated peers; loopback and unspecified addresses are dropped. A paired device can still point others at arbitrary addresses, which yields only failed Noise handshakes to third parties: small, rate-limited connection attempts. | Verified |
+| S6 | Low (privacy) | Linux `open_image` | Image copies in `~/.cache/featherclip/open` (0700/0600) are removed only when the next image is opened (older than 10 min), so the last opened image stays on disk until then. The previous location under `/run/user` was tmpfs, cleared at logout. | **Open.** Could also clean at start-up and quit. |
+| S7 | Info | Android FileProvider | `file_paths.xml` includes `<external-path name="storage" path="."/>`, the whole shared storage. The provider is not exported, and URIs are granted one at a time to the app opening the file, so no other app gains access by itself. The broad root only matters if a bug let attacker-controlled paths reach `getUriForFile`; today the paths come from files FeatherClip saved. | **Open.** Narrow it to the configured save folder. |
+| S8 | Info | Android `ImageApps` | The picker lists `MATCH_DEFAULT_ONLY` activities for `ACTION_VIEW image/png` and excludes FeatherClip itself. "Always" is re-validated before every launch. The intent carries only `FLAG_GRANT_READ_URI_PERMISSION` for a single 0600 cache file under `cache/open/`, deleted after a few minutes. | Verified |
+| S9 | Info | `storage.rs` cleanup-everywhere | Off by default. When on, the device's cleanup becomes a synced delete for non-file clips: pinned clips stay excluded, as in local cleanup, and file clips are never deleted remotely. The deletion happens on the other devices even if they are configured to keep more. That is the documented meaning of the switch. | Verified by test |
+| S10 | Info | `cursor.rs` restart | `exec` of `/proc/self/exe --background` keeps the PID. File descriptors opened by Rust std carry `CLOEXEC`, so sockets, D-Bus connections and the SQLite handle close; SQLite WAL keeps the database consistent. If the package was upgraded meanwhile, `/proc/self/exe` still runs the old (deleted) binary until the next normal start. There is no shell, and no environment input reaches the command line. | Verified by reading; not exercised live |
+| S11 | Info | Library check | It only runs on a button press, over rustls to fixed hosts, with a generic User-Agent; responses are size-limited and parsed as JSON or XML. The owner's request was to remove the update option for the app itself; this library check is separate and is still available. | Owner may want it removed too |
+| S13 | Info | Linux `open_image` name | The file name comes from a synced clip (`Clip::image_file_name`). It is used only if `files::valid_name` accepts it (no `/`, `\`, NUL or control characters; not `.` or `..`); otherwise a generated screenshot name is used. The extension is always `.png`. No path traversal out of the `open` folder. | Verified by reading |
+| S12 | Info | Android exported components | ShareActivity accepts SEND `text/plain` and `image/*` from any app, by design: the user starts sharing. CaptureService requires the system-only `BIND_ACCESSIBILITY_SERVICE`. BootReceiver only starts the service. | Unchanged |
+
+Carried over from earlier audits, still owner decisions:
+
+- No at-rest encryption of history.
+- Clips from password managers are recorded unless the source app marks them sensitive.
+- Link previews fetch copied URLs from the user's IP.
+- Received clips are placed on the clipboard.
+
+## 7. Where to look first
+
+1. `relay.rs` and `devices.rs` (search for `via_relay`, `Admission`, `exchange_hellos`, `learn_address`): the network-facing code added in 0.7.0.
+2. `peer_transport.rs`: handshake patterns, the SPAKE2 PSK, and record and time limits.
+3. `storage.rs remove()` together with `history.rs remove_where`: the new synced-delete path.
+4. `cursor.rs watch` / `restart`: a new thread and a new exec path.
+5. `ImageApps.kt` and `Main.kt openImage`: URI grants and the stored component.
+6. `native/desktop/src/app.rs open_image`: temp file permissions and the name sanitising for clip-provided file names.

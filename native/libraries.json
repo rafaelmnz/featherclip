@@ -1,0 +1,338 @@
+{
+ "checked": "2026-11-26",
+ "groups": [
+  {
+   "title": "Shared core",
+   "platform": "",
+   "libraries": [
+    {
+     "name": "blake3",
+     "version": "1.8.7",
+     "latest": "1.8.7",
+     "purpose": "Hashing and key derivation"
+    },
+    {
+     "name": "getrandom",
+     "version": "0.4.3",
+     "latest": "0.4.3",
+     "purpose": "Secure random numbers"
+    },
+    {
+     "name": "if-addrs",
+     "version": "0.15.0",
+     "latest": "0.15.0",
+     "purpose": "Network interface addresses"
+    },
+    {
+     "name": "image",
+     "version": "0.25.10",
+     "latest": "0.25.10",
+     "purpose": "Image decoding and encoding"
+    },
+    {
+     "name": "iroh",
+     "version": "1.5.0",
+     "latest": "1.5.0",
+     "purpose": "Sync over the internet (hole punching and relays)"
+    },
+    {
+     "name": "libc",
+     "version": "0.2.191",
+     "latest": "0.2.191",
+     "purpose": "Operating system interface"
+    },
+    {
+     "name": "rusqlite",
+     "version": "0.43.0",
+     "latest": "0.43.0",
+     "purpose": "SQLite database with full-text search"
+    },
+    {
+     "name": "rustls",
+     "version": "0.23.46",
+     "latest": "0.24.0-dev.3",
+     "purpose": "TLS for link previews and downloads"
+    },
+    {
+     "name": "scraper",
+     "version": "0.29.0",
+     "latest": "0.29.0",
+     "purpose": "Reading link preview pages"
+    },
+    {
+     "name": "serde",
+     "version": "1.0.229",
+     "latest": "1.0.229",
+     "purpose": "Data serialisation"
+    },
+    {
+     "name": "serde_json",
+     "version": "1.0.154",
+     "latest": "1.0.154",
+     "purpose": "JSON"
+    },
+    {
+     "name": "sha2",
+     "version": "0.11.2",
+     "latest": "0.11.2",
+     "purpose": "SHA-2 checksums"
+    },
+    {
+     "name": "snow",
+     "version": "0.10.0",
+     "latest": "0.10.0",
+     "purpose": "Noise protocol encryption"
+    },
+    {
+     "name": "socket2",
+     "version": "0.6.5",
+     "latest": "0.6.5",
+     "purpose": "Network sockets"
+    },
+    {
+     "name": "spake2",
+     "version": "0.5.0-pre.0",
+     "latest": "0.5.0-pre.0",
+     "purpose": "Password-authenticated pairing (one-time codes)"
+    },
+    {
+     "name": "tempfile",
+     "version": "3.27.0",
+     "latest": "3.27.0",
+     "purpose": "Safe temporary files"
+    },
+    {
+     "name": "tokio",
+     "version": "1.54.1",
+     "latest": "1.54.1",
+     "purpose": "Async runtime for the internet connection"
+    },
+    {
+     "name": "url",
+     "version": "2.5.9",
+     "latest": "2.5.9",
+     "purpose": "URL parsing"
+    },
+    {
+     "name": "webpki-roots",
+     "version": "1.0.12",
+     "latest": "1.0.12",
+     "purpose": "Trusted TLS certificates"
+    }
+   ]
+  },
+  {
+   "title": "Linux app",
+   "platform": "linux",
+   "libraries": [
+    {
+     "name": "arboard",
+     "version": "3.7.0",
+     "latest": "3.7.0",
+     "purpose": "Clipboard access"
+    },
+    {
+     "name": "ashpd",
+     "version": "0.14.3",
+     "latest": "0.14.3",
+     "purpose": "Desktop portals (file chooser, keyboard access)"
+    },
+    {
+     "name": "async-channel",
+     "version": "2.5.0",
+     "latest": "2.5.0",
+     "purpose": ""
+    },
+    {
+     "name": "blake3",
+     "version": "1.8.7",
+     "latest": "1.8.7",
+     "purpose": "Hashing and key derivation"
+    },
+    {
+     "name": "fontique",
+     "version": "0.12.0",
+     "latest": "0.13.0",
+     "purpose": ""
+    },
+    {
+     "name": "futures-lite",
+     "version": "2.6.1",
+     "latest": "2.6.1",
+     "purpose": "Async helpers"
+    },
+    {
+     "name": "image",
+     "version": "0.25.10",
+     "latest": "0.25.10",
+     "purpose": "Image decoding and encoding"
+    },
+    {
+     "name": "qrcode",
+     "version": "0.15.0",
+     "latest": "0.15.0",
+     "purpose": "QR codes for pairing"
+    },
+    {
+     "name": "rusqlite",
+     "version": "0.43.0",
+     "latest": "0.43.0",
+     "purpose": "SQLite database with full-text search"
+    },
+    {
+     "name": "serde",
+     "version": "1.0.229",
+     "latest": "1.0.229",
+     "purpose": "Data serialisation"
+    },
+    {
+     "name": "serde_json",
+     "version": "1.0.154",
+     "latest": "1.0.154",
+     "purpose": "JSON"
+    },
+    {
+     "name": "slint",
+     "version": "1.19.1",
+     "latest": "1.19.1",
+     "purpose": "User interface toolkit"
+    },
+    {
+     "name": "slint-build",
+     "version": "1.19.1",
+     "latest": "1.19.1",
+     "purpose": "User interface compiler"
+    },
+    {
+     "name": "tempfile",
+     "version": "3.27.0",
+     "latest": "3.27.0",
+     "purpose": "Safe temporary files"
+    },
+    {
+     "name": "url",
+     "version": "2.5.9",
+     "latest": "2.5.9",
+     "purpose": "URL parsing"
+    },
+    {
+     "name": "wl-clipboard-rs",
+     "version": "0.9.5",
+     "latest": "0.9.5",
+     "purpose": ""
+    },
+    {
+     "name": "x11-dl",
+     "version": "2.21.0",
+     "latest": "2.21.0",
+     "purpose": ""
+    },
+    {
+     "name": "x11rb",
+     "version": "0.14.0",
+     "latest": "0.14.0",
+     "purpose": "X11 windows, drag and drop"
+    },
+    {
+     "name": "zbus",
+     "version": "6.5.0",
+     "latest": "6.5.0",
+     "purpose": "D-Bus"
+    }
+   ]
+  },
+  {
+   "title": "Android app",
+   "platform": "android",
+   "libraries": [
+    {
+     "name": "image",
+     "version": "0.25.10",
+     "latest": "0.25.10",
+     "purpose": "Image decoding and encoding"
+    },
+    {
+     "name": "jni",
+     "version": "0.22.4",
+     "latest": "0.22.4",
+     "purpose": "Bridge between the Rust core and Android"
+    },
+    {
+     "name": "qrcode",
+     "version": "0.15.0",
+     "latest": "0.15.0",
+     "purpose": "QR codes for pairing"
+    },
+    {
+     "name": "serde_json",
+     "version": "1.0.154",
+     "latest": "1.0.154",
+     "purpose": "JSON"
+    },
+    {
+     "name": "compose-bom-alpha",
+     "coordinate": "androidx.compose:compose-bom-alpha",
+     "version": "2026.11.01",
+     "latest": "2026.11.01",
+     "purpose": "Jetpack Compose (Material 3 interface)"
+    },
+    {
+     "name": "activity-compose",
+     "coordinate": "androidx.activity:activity-compose",
+     "version": "1.14.0-alpha03",
+     "latest": "1.14.0-alpha03",
+     "purpose": "Activity integration for Compose"
+    },
+    {
+     "name": "core-ktx",
+     "coordinate": "androidx.core:core-ktx",
+     "version": "1.20.0-alpha01",
+     "latest": "1.20.0-alpha01",
+     "purpose": "Android platform helpers"
+    },
+    {
+     "name": "lifecycle-runtime-compose",
+     "coordinate": "androidx.lifecycle:lifecycle-runtime-compose",
+     "version": "2.12.0-alpha06",
+     "latest": "2.12.0-alpha06",
+     "purpose": "Lifecycle-aware interface"
+    },
+    {
+     "name": "camera-camera2",
+     "coordinate": "androidx.camera:camera-camera2",
+     "version": "1.7.0",
+     "latest": "1.7.0",
+     "purpose": "Camera for scanning pairing QR codes"
+    },
+    {
+     "name": "camera-lifecycle",
+     "coordinate": "androidx.camera:camera-lifecycle",
+     "version": "1.7.0",
+     "latest": "1.7.0",
+     "purpose": "Camera lifecycle"
+    },
+    {
+     "name": "camera-view",
+     "coordinate": "androidx.camera:camera-view",
+     "version": "1.7.0",
+     "latest": "1.7.0",
+     "purpose": "Camera preview"
+    },
+    {
+     "name": "zxing-core",
+     "coordinate": "com.google.zxing:core",
+     "version": "3.5.4",
+     "latest": "3.5.4",
+     "purpose": "QR code scanning"
+    },
+    {
+     "name": "tesseract4android",
+     "coordinate": "cz.adaptech.tesseract4android:tesseract4android",
+     "version": "4.8.0",
+     "latest": "",
+     "purpose": "Text recognition (OCR) in images"
+    }
+   ]
+  }
+ ]
+}

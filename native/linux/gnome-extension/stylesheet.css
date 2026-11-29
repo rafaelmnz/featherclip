@@ -1,0 +1,11 @@
+#panel .panel-button.featherclip-panel-button {
+    -natural-hpadding: 4px;
+    -minimum-hpadding: 3px;
+    border-radius: 9px;
+}
+
+#panel .panel-button.featherclip-panel-button .system-status-icon {
+    icon-size: 22px;
+    padding: 0;
+    margin: 0;
+}

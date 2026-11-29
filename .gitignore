@@ -1,0 +1,21 @@
+# Build outputs and caches
+/build/
+/native/target/
+/native/dist/
+/android/build/
+/android/app/build/
+/android/.gradle/
+/android/.kotlin/
+/android/app/.cxx/
+/android/app/src/main/jniLibs/
+node_modules/
+target/
+.DS_Store
+
+# Secrets and machine-specific settings: never commit
+*.jks
+*.keystore
+*.p12
+keystore.properties
+local.properties
+.env

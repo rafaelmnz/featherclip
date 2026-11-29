@@ -1,0 +1,29 @@
+[package]
+name = "featherclip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+featherclip-core = { path = "../core" }
+featherclip-desktop = { path = "../desktop" }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "file_chooser", "global_shortcuts", "remote_desktop", "screencast"] }
+futures-lite = "2.6"
+async-channel = "2.5"
+arboard = { version = "3.7", features = ["wayland-data-control"] }
+wl-clipboard-rs = "0.9.5"
+blake3 = "1.8"
+# This only enables Slint's Fontconfig dlopen feature and must match its fontique version.
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3.27"
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts", "accessibility", "compat-1-2", "system-tray", "unstable-winit-030"] }
+url = "2.5"
+x11-dl = "2.21"
+x11rb = { version = "0.14", features = ["randr", "xfixes", "xtest", "xinput"] }
+zbus = { version = "6.5", default-features = false, features = ["default-rt", "proxy", "service"] }
+
+

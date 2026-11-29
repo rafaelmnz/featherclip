@@ -1,0 +1,624 @@
+use featherclip_desktop::images::{decode_image, image_clip};
+use crate::{
+    history::{Clip, Kind, MAX_IMAGE_BYTES, MAX_TEXT_BYTES},
+    paste_input::PasteTarget,
+    shortcuts::Binding,
+};
+use arboard::{Clipboard, ImageData, SetExtLinux as _};
+use std::{
+    os::unix::ffi::OsStringExt,
+    path::PathBuf,
+    process::Command,
+    sync::{
+        Arc,
+        mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use x11rb::{
+    CURRENT_TIME,
+    connection::Connection,
+    protocol::{
+        Event,
+        xfixes::{ConnectionExt as _, SelectionEventMask},
+        xproto::{Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, Window, WindowClass},
+    },
+    rust_connection::RustConnection,
+};
+
+pub type EventMessage = featherclip_desktop::EventMessage<Binding>;
+
+enum Action {
+    Capture,
+    Copy(Clip),
+    Cut(i32, Clip),
+    CopyQuietly(Clip),
+    Insert {
+        clip: Clip,
+        target: Option<PasteTarget>,
+        record: bool,
+    },
+    SetPasteAccess(bool),
+    StartPolling,
+}
+
+#[derive(Clone)]
+pub struct ClipboardService {
+    sender: SyncSender<Action>,
+}
+
+impl ClipboardService {
+    /// Watches the clipboard of every app (always on) and performs clipboard actions.
+    pub fn start(emit: impl Fn(EventMessage) + Send + Sync + 'static) -> Self {
+        let (sender, receiver) = mpsc::sync_channel(8);
+        let emit = Arc::new(emit);
+        let wayland_session = std::env::var_os("WAYLAND_DISPLAY").is_some();
+        let gnome_session = crate::gnome::is_session();
+        let allow_paste_portal =
+            crate::paste_input::portal_available(wayland_session, gnome_session);
+        let observer = x11rb::connect(None).ok().and_then(|(connection, screen)| {
+            configure_x11(&connection, screen).ok().map(|()| connection)
+        });
+        // XFixes reports every owner change, including Wayland copies that
+        // XWayland mirrors. Keep a slow, backing-off safety poll on Wayland
+        // instead of re-reading the whole clipboard every 900 ms.
+        let has_observer = observer.is_some();
+        let mut use_polling = !has_observer || wayland_session;
+        if let Some(connection) = observer {
+            let commands = sender.clone();
+            thread::spawn(move || {
+                while let Ok(event) = connection.wait_for_event() {
+                    if matches!(event, Event::XfixesSelectionNotify(_))
+                        && commands.send(Action::Capture).is_err()
+                    {
+                        return;
+                    }
+                }
+                let _ = commands.send(Action::StartPolling);
+            });
+        }
+
+        thread::spawn(move || {
+            let Ok(mut clipboard) = Clipboard::new() else {
+                emit(EventMessage::Status(
+                    "Clipboard is unavailable in this session".into(),
+                ));
+                return;
+            };
+            let mut capture = CaptureState::default();
+            let x11 = X11Selection::connect();
+            let mut paste_input = crate::paste_input::PasteInput::default();
+            let mut schedule = PollSchedule::new(has_observer);
+            loop {
+                let next = if use_polling {
+                    receiver.recv_timeout(schedule.interval())
+                } else {
+                    receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                };
+                let (action, polled) = match next {
+                    Ok(action) => (action, false),
+                    Err(RecvTimeoutError::Timeout) => (Action::Capture, true),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                if !polled {
+                    // Any explicit event or user action means activity: poll promptly again.
+                    schedule.reset();
+                }
+                match action {
+                    Action::StartPolling => {
+                        use_polling = true;
+                        schedule = PollSchedule::new(false);
+                    }
+                    Action::Capture => {
+                        let captured = read_clipboard(
+                            &mut clipboard,
+                            &mut capture,
+                            x11.as_ref(),
+                            wayland_session,
+                        );
+                        let changed = matches!(captured, Ok(Some(_)));
+                        if polled {
+                            schedule.record(changed);
+                        }
+                        if let Ok(Some(clip)) = captured {
+                            emit(EventMessage::Captured(clip));
+                        }
+                    }
+                    Action::Cut(id, clip) => {
+                        let fingerprint = *clip.fingerprint().as_bytes();
+                        match set_quietly(&mut clipboard, clip, &mut capture) {
+                            Ok(()) => emit(EventMessage::Cut(id, fingerprint)),
+                            Err(error) => emit(EventMessage::Status(error.to_string())),
+                        }
+                    }
+                    Action::Copy(clip) => {
+                        let message = set_clipboard(&mut clipboard, clip, false)
+                            .map(|_| {
+                                if capture.quiet {
+                                    capture = CaptureState::default();
+                                }
+                                "Copied to clipboard".to_owned()
+                            })
+                            .unwrap_or_else(|error| error.to_string());
+                        emit(EventMessage::Status(message));
+                    }
+                    Action::CopyQuietly(clip) => {
+                        if let Err(error) = set_quietly(&mut clipboard, clip, &mut capture) {
+                            emit(EventMessage::Status(error.to_string()));
+                        }
+                    }
+                    Action::Insert {
+                        clip,
+                        target,
+                        record,
+                    } => {
+                        let had_access = paste_input.has_wayland_access();
+                        let written = if record && clip.kind == Kind::Image && clip.image.is_some() {
+                            // Pasted or dropped images also carry their file name (file managers).
+                            let name = clip.image_file_name(crate::history::now_seconds());
+                            let png = clip.image.clone().unwrap_or_default();
+                            crate::drag::offer_image_with_file(png, &name)
+                                .or_else(|_| set_clipboard(&mut clipboard, clip, false).map(|_| ()))
+                        } else if record {
+                            set_clipboard(&mut clipboard, clip, false).map(|_| {
+                                if capture.quiet {
+                                    capture = CaptureState::default();
+                                }
+                            })
+                        } else {
+                            set_quietly(&mut clipboard, clip, &mut capture)
+                        };
+                        let message = match written {
+                            Ok(()) => match paste_input.insert(target, allow_paste_portal) {
+                                Ok(true) => "Pasted into the focused application".into(),
+                                Ok(false) => {
+                                    "Copied to clipboard. Use your app's paste shortcut.".into()
+                                }
+                                Err(error) => {
+                                    format!("Copied to clipboard. Automatic paste: {error}")
+                                }
+                            },
+                            Err(error) => error.to_string(),
+                        };
+                        if had_access && !paste_input.has_wayland_access() {
+                            emit(EventMessage::PasteAccess {
+                                enabled: false,
+                                message,
+                            });
+                        } else {
+                            emit(EventMessage::Status(message));
+                        }
+                    }
+                    Action::SetPasteAccess(enabled) if allow_paste_portal => {
+                        let message = match paste_input.set_wayland_access(enabled) {
+                            Ok(()) if enabled => {
+                                "Wayland automatic paste enabled for this session".into()
+                            }
+                            Ok(()) => "Wayland automatic paste disabled".into(),
+                            Err(error) => error.to_string(),
+                        };
+                        emit(EventMessage::PasteAccess {
+                            enabled: paste_input.has_wayland_access(),
+                            message,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        });
+        Self { sender }
+    }
+
+    pub fn cut(&self, id: i32, clip: Clip) -> Result<(), &'static str> {
+        self.send(Action::Cut(id, clip))
+    }
+
+    pub fn copy(&self, clip: Clip) -> Result<(), &'static str> {
+        self.send(Action::Copy(clip))
+    }
+
+    pub fn copy_quietly(&self, clip: Clip) -> Result<(), &'static str> {
+        self.send(Action::CopyQuietly(clip))
+    }
+
+    pub fn insert(
+        &self,
+        clip: Clip,
+        target: Option<PasteTarget>,
+        record: bool,
+    ) -> Result<(), &'static str> {
+        self.send(Action::Insert {
+            clip,
+            target,
+            record,
+        })
+    }
+
+    pub fn set_wayland_paste_access(&self, enabled: bool) -> Result<(), &'static str> {
+        self.send(Action::SetPasteAccess(enabled))
+    }
+
+    fn send(&self, action: Action) -> Result<(), &'static str> {
+        self.sender.try_send(action).map_err(|error| match error {
+            TrySendError::Full(_) => "The clipboard is busy",
+            TrySendError::Disconnected(_) => "Clipboard is unavailable in this session",
+        })
+    }
+}
+
+fn configure_x11(
+    connection: &impl Connection,
+    screen: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = connection.setup().roots[screen].root;
+    connection.xfixes_query_version(5, 0)?.reply()?;
+    let clipboard = connection.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
+    connection
+        .xfixes_select_selection_input(
+            root,
+            clipboard,
+            SelectionEventMask::SET_SELECTION_OWNER
+                | SelectionEventMask::SELECTION_WINDOW_DESTROY
+                | SelectionEventMask::SELECTION_CLIENT_CLOSE,
+        )?
+        .check()?;
+
+    connection.flush()?;
+    Ok(())
+}
+
+// arboard offers this standard Linux clipboard manager hint on quiet writes.
+const HISTORY_EXCLUSION_HINT: &str = "x-kde-passwordManagerHint";
+
+struct X11Selection {
+    connection: RustConnection,
+    root: Window,
+    clipboard: Atom,
+    targets: Atom,
+    result: Atom,
+    exclusion_hint: Atom,
+}
+
+impl X11Selection {
+    fn connect() -> Option<Self> {
+        let (connection, screen) = x11rb::connect(None).ok()?;
+        let root = connection.setup().roots[screen].root;
+        let atom = |name: &[u8]| Some(connection.intern_atom(false, name).ok()?.reply().ok()?.atom);
+        Some(Self {
+            root,
+            clipboard: atom(b"CLIPBOARD")?,
+            targets: atom(b"TARGETS")?,
+            result: atom(b"FEATHERCLIP_CLIPBOARD_TARGETS")?,
+            exclusion_hint: atom(HISTORY_EXCLUSION_HINT.as_bytes())?,
+            connection,
+        })
+    }
+
+    fn offer_is_excluded(&self) -> Option<bool> {
+        let window = self.connection.generate_id().ok()?;
+        self.connection
+            .create_window(
+                0,
+                window,
+                self.root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                0,
+                &CreateWindowAux::default(),
+            )
+            .ok()?;
+        let excluded = self.request_offer(window);
+        let _ = self.connection.destroy_window(window);
+        let _ = self.connection.flush();
+        excluded
+    }
+
+    fn request_offer(&self, window: Window) -> Option<bool> {
+        self.connection
+            .convert_selection(
+                window,
+                self.clipboard,
+                self.targets,
+                self.result,
+                CURRENT_TIME,
+            )
+            .ok()?;
+        self.connection.flush().ok()?;
+        let deadline = Instant::now() + Duration::from_millis(150);
+        while Instant::now() < deadline {
+            match self.connection.poll_for_event().ok()? {
+                Some(Event::SelectionNotify(event)) if event.requestor == window => {
+                    if event.property != self.result {
+                        return None;
+                    }
+                    let reply = self
+                        .connection
+                        .get_property(true, window, self.result, AtomEnum::ATOM, 0, 128)
+                        .ok()?
+                        .reply()
+                        .ok()?;
+                    return Some(reply.value32()?.any(|atom| atom == self.exclusion_hint));
+                }
+                Some(_) => {}
+                None => thread::sleep(Duration::from_millis(2)),
+            }
+        }
+        None
+    }
+}
+
+#[derive(Default)]
+struct CaptureState {
+    last: Option<blake3::Hash>,
+    quiet: bool,
+}
+
+impl CaptureState {
+    fn observe(
+        &mut self,
+        content: blake3::Hash,
+        exclusion_hint: impl FnOnce() -> Option<bool>,
+    ) -> bool {
+        let repeated = self.last == Some(content);
+        if repeated && !self.quiet {
+            return false;
+        }
+        // Keep a quiet write suppressed if the source cannot answer. A new payload
+        // from an app that does not advertise its offer types remains recordable.
+        self.quiet = exclusion_hint().unwrap_or(repeated && self.quiet);
+        self.last = Some(content);
+        !self.quiet
+    }
+}
+
+/// Whether the current offer carries `x-kde-passwordManagerHint`, which
+/// password managers (KeePassXC, KDE Wallet, Bitwarden, …) and FeatherClip's
+/// own quiet writes use to ask clipboard managers not to keep the content.
+fn offer_has_exclusion_hint(wayland: bool, x11: Option<&X11Selection>) -> Option<bool> {
+    if wayland {
+        use wl_clipboard_rs::paste::{ClipboardType, Seat, get_mime_types};
+        if let Ok(types) = get_mime_types(ClipboardType::Regular, Seat::Unspecified) {
+            return Some(types.contains(HISTORY_EXCLUSION_HINT));
+        }
+    }
+    x11.and_then(X11Selection::offer_is_excluded)
+}
+
+/// Polling cadence for sessions without reliable change notifications.
+struct PollSchedule {
+    base: Duration,
+    max: Duration,
+    current: Duration,
+}
+
+impl PollSchedule {
+    fn new(has_observer: bool) -> Self {
+        // With an XFixes observer the poll is only a safety net.
+        let (base, max) = if has_observer {
+            (Duration::from_secs(2), Duration::from_secs(10))
+        } else {
+            (Duration::from_millis(900), Duration::from_secs(4))
+        };
+        Self {
+            base,
+            max,
+            current: base,
+        }
+    }
+
+    fn interval(&self) -> Duration {
+        self.current
+    }
+
+    fn reset(&mut self) {
+        self.current = self.base;
+    }
+
+    fn record(&mut self, changed: bool) {
+        self.current = if changed {
+            self.base
+        } else {
+            self.current.mul_f32(1.5).min(self.max)
+        };
+    }
+}
+
+fn read_clipboard(
+    clipboard: &mut Clipboard,
+    capture: &mut CaptureState,
+    x11: Option<&X11Selection>,
+    wayland: bool,
+) -> Result<Option<Clip>, String> {
+    let text = clipboard.get_text().ok().filter(|text| !text.is_empty());
+    let text = match text {
+        Some(text) => Some(text),
+        None => match clipboard.get().html() {
+            Ok(html) if html.len() > MAX_TEXT_BYTES => {
+                return Err("Clipboard HTML exceeds the 8 MiB limit".into());
+            }
+            Ok(html) => crate::clipboard_markup::visible_text(&html),
+            Err(_) => None,
+        },
+    };
+    let exclusion_hint = || offer_has_exclusion_hint(wayland, x11);
+    if let Some(text) = text {
+        if text.len() > MAX_TEXT_BYTES {
+            return Err("Clipboard text exceeds the 8 MiB limit".into());
+        }
+        let changed = capture.observe(
+            clipboard_digest(Kind::Text, text.as_bytes()),
+            exclusion_hint,
+        );
+        return Ok(changed.then(|| Clip::text(text)));
+    }
+    if let Ok(image) = clipboard.get_image() {
+        if image.bytes.len() > MAX_IMAGE_BYTES || image.width == 0 || image.height == 0 {
+            return Err("Clipboard image exceeds the 48 MiB limit".into());
+        }
+        if !capture.observe(clipboard_digest(Kind::Image, &image.bytes), exclusion_hint) {
+            return Ok(None);
+        }
+        return image_clip(image.width as u32, image.height as u32, &image.bytes, None)
+            .map(Some)
+            .map_err(|error| error.to_string());
+    }
+    // A temporary read failure must not make our quiet write eligible for recording.
+    if !capture.quiet {
+        capture.last = None;
+    }
+    Ok(None)
+}
+
+fn clipboard_digest(kind: Kind, bytes: &[u8]) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(kind.key().as_bytes());
+    hasher.update(bytes);
+    hasher.finalize()
+}
+
+fn set_quietly(
+    clipboard: &mut Clipboard,
+    clip: Clip,
+    capture: &mut CaptureState,
+) -> crate::history::Result<()> {
+    capture.last = set_clipboard(clipboard, clip, true)?;
+    capture.quiet = true;
+    Ok(())
+}
+
+fn set_clipboard(
+    clipboard: &mut Clipboard,
+    clip: Clip,
+    quiet: bool,
+) -> crate::history::Result<Option<blake3::Hash>> {
+    let mut offer = clipboard.set();
+    if quiet {
+        offer = offer.exclude_from_history();
+    }
+    let digest = match clip.kind {
+        Kind::Text | Kind::Link | Kind::Html => {
+            let digest = quiet.then(|| clipboard_digest(Kind::Text, clip.body.as_bytes()));
+            offer.text(clip.body)?;
+            digest
+        }
+        Kind::Image => {
+            let image = decode_image(clip.image.as_deref().ok_or("Missing clipboard image")?)?;
+            let (width, height) = image.dimensions();
+            let digest = quiet.then(|| clipboard_digest(Kind::Image, image.as_raw()));
+            offer.image(ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: image.into_raw().into(),
+            })?;
+            digest
+        }
+        // Files are never put on the clipboard; they are opened from the history.
+        Kind::File => return Err("Open file clips from the history".into()),
+    };
+    Ok(digest)
+}
+
+/// + › Add file (or Settings › Files › folder when `folder` is set): portal chooser, zenity fallback.
+pub fn choose_path(folder: bool) -> crate::history::Result<Option<PathBuf>> {
+    use ashpd::desktop::{ResponseError, file_chooser::SelectedFiles};
+    let title = if folder { "Folder for synced files" } else { "Add file to FeatherClip" };
+    let selection = futures_lite::future::block_on(async {
+        SelectedFiles::open_file()
+            .title(title)
+            .accept_label(if folder { "Use folder" } else { "Add file" })
+            .directory(folder)
+            .send()
+            .await?
+            .response()
+    });
+    match selection {
+        Ok(selection) => {
+            let Some(uri) = selection.uris().first() else {
+                return Ok(None);
+            };
+            Ok(Some(
+                url::Url::parse(uri.as_str())?
+                    .to_file_path()
+                    .map_err(|_| "Select a file stored on this device")?,
+            ))
+        }
+        Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(None),
+        Err(portal_error) => {
+            let mut command = Command::new("zenity");
+            command.args(["--file-selection", &format!("--title={title}")]);
+            if folder {
+                command.arg("--directory");
+            }
+            let selection = command
+                .output()
+                .map_err(|_| format!("Could not open a file picker: {portal_error}"))?;
+            if selection.status.code() == Some(1) {
+                return Ok(None);
+            }
+            if !selection.status.success() {
+                return Err("Could not open a file picker".into());
+            }
+            let mut bytes = selection.stdout;
+            if bytes.last() == Some(&b'\n') {
+                bytes.pop();
+            }
+            Ok(Some(PathBuf::from(std::ffi::OsString::from_vec(bytes))))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polling_backs_off_while_idle_and_resets_on_change() {
+        let mut schedule = PollSchedule::new(false);
+        assert_eq!(schedule.interval(), Duration::from_millis(900));
+        for _ in 0..20 {
+            schedule.record(false);
+        }
+        assert_eq!(schedule.interval(), Duration::from_secs(4));
+        schedule.record(true);
+        assert_eq!(schedule.interval(), Duration::from_millis(900));
+        let mut safety = PollSchedule::new(true);
+        safety.record(false);
+        assert!(safety.interval() > Duration::from_secs(2));
+        safety.reset();
+        assert_eq!(safety.interval(), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn an_external_copy_can_repeat_a_quiet_offer() {
+        let full = clipboard_digest(Kind::Text, b"Text from a screenshot");
+        let partial = clipboard_digest(Kind::Text, b"screenshot");
+        let mut capture = CaptureState {
+            last: Some(full),
+            quiet: true,
+        };
+        assert!(!capture.observe(full, || Some(true)));
+        assert!(!capture.observe(full, || None));
+        assert!(capture.observe(full, || Some(false)));
+        assert!(!capture.observe(full, || panic!("the quiet offer was replaced")));
+
+        let mut capture = CaptureState {
+            last: Some(full),
+            quiet: true,
+        };
+        assert!(capture.observe(partial, || None));
+    }
+
+    #[test]
+    fn a_new_hinted_offer_is_skipped_until_copied_without_the_hint() {
+        let content = clipboard_digest(Kind::Text, b"private text");
+        let mut capture = CaptureState::default();
+        assert!(!capture.observe(content, || Some(true)));
+        assert!(!capture.observe(content, || None));
+        assert!(capture.observe(content, || Some(false)));
+    }
+}

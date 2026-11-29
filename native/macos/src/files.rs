@@ -1,0 +1,42 @@
+//! + › Add file and Settings › Files › folder (`NSOpenPanel`), and the sync chime.
+use dispatch2::DispatchQueue;
+use featherclip_core::history;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+use objc2_foundation::NSString;
+use std::path::PathBuf;
+
+/// Shows the open panel on the main thread and waits for it (called from a worker thread).
+pub fn choose_path(folder: bool) -> history::Result<Option<PathBuf>> {
+    let mut chosen = None;
+    DispatchQueue::main().exec_sync(|| {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(!folder);
+        panel.setCanChooseDirectories(folder);
+        panel.setAllowsMultipleSelection(false);
+        panel.setCanCreateDirectories(folder);
+        let (title, button) =
+            if folder { ("Folder for synced files", "Use Folder") } else { ("Add file to FeatherClip", "Add File") };
+        panel.setMessage(Some(&NSString::from_str(title)));
+        panel.setPrompt(Some(&NSString::from_str(button)));
+        objc2_app_kit::NSApplication::sharedApplication(mtm).activate();
+        if panel.runModal() == NSModalResponseOK {
+            chosen = panel.URL().and_then(|url| url.path()).map(|path| PathBuf::from(path.to_string()));
+        }
+    });
+    Ok(chosen)
+}
+
+/// Plays the chime with `afplay` (macOS offers apps no Do Not Disturb status to check).
+pub fn play_chime() {
+    std::thread::spawn(|| {
+        let path = std::env::temp_dir().join("featherclip-chime.wav");
+        if !path.exists() && std::fs::write(&path, featherclip_core::sound::chime_wav()).is_err() {
+            return;
+        }
+        let _ = std::process::Command::new("/usr/bin/afplay").arg(&path).status();
+    });
+}

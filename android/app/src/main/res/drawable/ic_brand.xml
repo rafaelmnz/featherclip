@@ -1,0 +1,21 @@
+<!-- FeatherClip top bar icon (assets/icon/featherclip-topbar.svg, unchanged): notification icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M8.5 3.5h1.1c0.2-1.1 1-1.8 2.1-1.8s1.9 0.7 2.1 1.8h1.1c0.7 0 1.3 0.6 1.3 1.3v0.9c0 0.7-0.6 1.3-1.3 1.3H8.5C7.8 7 7.2 6.4 7.2 5.7V4.8c0-0.7 0.6-1.3 1.3-1.3Zm3.2 1.2a0.85 0.85 0 1 0 0-1.7 0.85 0.85 0 1 0 0 1.7Z"/>
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6.2 4.8h0.3v1.8H6.2c-0.4 0-0.7 0.3-0.7 0.7v12.3c0 0.4 0.3 0.7 0.7 0.7h11c0.4 0 0.7-0.3 0.7-0.7v-6.2l1.8-1.8v8c0 1.4-1.1 2.5-2.5 2.5h-11c-1.4 0-2.5-1.1-2.5-2.5V7.3c0-1.4 1.1-2.5 2.5-2.5Z"/>
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M16.9 4.8h0.3c0.9 0 1.7 0.5 2.1 1.2l-1.6 1c-0.1-0.2-0.3-0.4-0.5-0.4h-0.3V4.8Z"/>
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M21.4 5.2c-4.8 0.8-9.2 4.2-11.2 9.2l-1.7 3.8c-0.2 0.5 0.3 1 0.8 0.7l2.1-1.2c4.2-0.4 8.1-4 9.6-9.5 0.2-1 0.4-2 0.4-3Zm-3 3.1c0.3 0.3 0.3 0.7 0 1l-6.6 6.6c-0.3 0.3-0.7 0.3-1 0-0.3-0.3-0.3-0.7 0-1l6.6-6.6c0.3-0.3 0.7-0.3 1 0Z"/>
+</vector>

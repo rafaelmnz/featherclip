@@ -1,0 +1,23 @@
+[package]
+name = "featherclip-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+# The desktop app shared by every desktop platform: the Slint interface and the App state
+# (history, search, settings, devices, pairing, OCR screen). Each OS crate (linux, macos)
+# implements `Platform` and calls `run`.
+[dependencies]
+emojis = "0.9.1"
+featherclip-core = { path = "../core" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+qrcode = { version = "0.15", default-features = false }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts", "accessibility", "compat-1-2", "system-tray", "unstable-winit-030"] }
+tempfile = "3.27"
+unicode_names2 = "4.0.0"
+url = "2.5"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+

@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <!-- One UI 9 Outer Super-Squircle Gradient (Luminous Samsung Cobalt -> Electric Azure -> Deep Indigo) -->
+    <linearGradient id="bgOuter" x1="56" y1="48" x2="462" y2="472" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E6BFF"/>
+      <stop offset="52%" stop-color="#1252F0"/>
+      <stop offset="100%" stop-color="#2835D8"/>
+    </linearGradient>
+
+    <!-- One UI 9 Inner Glassy Squircle Gradient -->
+    <linearGradient id="bgInner" x1="84" y1="68" x2="438" y2="444" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3BA8FF"/>
+      <stop offset="44%" stop-color="#1A6BFF"/>
+      <stop offset="100%" stop-color="#3C46EB"/>
+    </linearGradient>
+
+    <!-- One UI 9 Specular Glass Rim -->
+    <linearGradient id="glassRim" x1="90" y1="54" x2="420" y2="456" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B8E8FF" stop-opacity="0.88"/>
+      <stop offset="35%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+      <stop offset="70%" stop-color="#76B4FF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#8FD4FF" stop-opacity="0.62"/>
+    </linearGradient>
+
+    <!-- Ambient Soft Radial Glow (One UI 9 Glassy Lighting) -->
+    <radialGradient id="topGlow" cx="30%" cy="18%" r="65%">
+      <stop offset="0%" stop-color="#9BE2FF" stop-opacity="0.42"/>
+      <stop offset="60%" stop-color="#3A8BFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#1252F0" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Clipboard Frosted Ice-Blue Outer Frame -->
+    <linearGradient id="boardRim" x1="156" y1="146" x2="356" y2="396" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D9EEFF"/>
+      <stop offset="50%" stop-color="#CBE4FF"/>
+      <stop offset="100%" stop-color="#B7D6FF"/>
+    </linearGradient>
+
+    <!-- Clipboard Crisp White Sheet -->
+    <linearGradient id="boardSheet" x1="176" y1="162" x2="338" y2="376" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F2F8FF"/>
+    </linearGradient>
+
+    <!-- Feather Vane Luminous Ice-Cyan -> White Gradient -->
+    <linearGradient id="featherUpper" x1="230" y1="305" x2="404" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EAF5FF"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="featherLower" x1="238" y1="312" x2="396" y2="176" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C9E7FF"/>
+      <stop offset="55%" stop-color="#E2F2FF"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+
+    <!-- Feather Cutout / Spine Deep One UI Cobalt -->
+    <linearGradient id="featherCut" x1="214" y1="336" x2="404" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A56E8"/>
+      <stop offset="100%" stop-color="#0E3CC2"/>
+    </linearGradient>
+
+    <!-- Soft Elevation Shadows -->
+    <filter id="cardShadow" x="-15%" y="-15%" width="135%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#081E6E" flood-opacity="0.30"/>
+    </filter>
+    <filter id="innerShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#071B5E" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+
+  <!-- Outer One UI 9 Super-Squircle -->
+  <path d="M 256 36 C 412 36, 476 100, 476 256 C 476 412, 412 476, 256 476 C 100 476, 36 412, 36 256 C 36 100, 100 36, 256 36 Z"
+        fill="url(#bgOuter)"/>
+
+  <!-- Inner Layered Glass Squircle (matching reference double-bevel geometry) -->
+  <path d="M 256 58 C 396 58, 454 116, 454 256 C 454 396, 396 454, 256 454 C 116 454, 58 396, 58 256 C 58 116, 116 58, 256 58 Z"
+        fill="url(#bgInner)" filter="url(#innerShadow)"/>
+  <path d="M 256 58 C 396 58, 454 116, 454 256 C 454 396, 396 454, 256 454 C 116 454, 58 396, 58 256 C 58 116, 116 58, 256 58 Z"
+        fill="url(#topGlow)"/>
+  <path d="M 256 58 C 396 58, 454 116, 454 256 C 454 396, 396 454, 256 454 C 116 454, 58 396, 58 256 C 58 116, 116 58, 256 58 Z"
+        stroke="url(#glassRim)" stroke-width="3.5" fill="none"/>
+
+  <!-- Clipboard Group -->
+  <g filter="url(#cardShadow)">
+    <!-- Frosted Ice-Blue Clipboard Outer Board -->
+    <rect x="150" y="142" width="212" height="252" rx="30" fill="url(#boardRim)"/>
+    <!-- Crisp White Inner Paper Sheet -->
+    <rect x="166" y="158" width="180" height="220" rx="20" fill="url(#boardSheet)"/>
+    <!-- Subtle Cobalt Cutout Notch Under Clip -->
+    <rect x="196" y="138" width="120" height="47" rx="18" fill="url(#bgInner)"/>
+    <!-- Top Clipboard Clip with Arch & Hole -->
+    <path fill-rule="evenodd" clip-rule="evenodd" fill="#FFFFFF"
+          d="M 218 138 H 233 C 234.5 123 244 114 256 114 C 268 114 277.5 123 279 138 H 294 C 302.8 138 310 145.2 310 154 V 163 C 310 171.8 302.8 179 294 179 H 218 C 209.2 179 202 171.8 202 163 V 154 C 202 145.2 209.2 138 218 138 Z
+             M 256 146 A 9.5 9.5 0 1 0 256 127 A 9.5 9.5 0 1 0 256 146 Z"/>
+  </g>
+
+  <!-- Diagonal Feather Quill (matching exact silhouette, notches & spine of reference) -->
+  <g>
+    <!-- Cobalt Backing / Cutout Rim so feather separates crisply from white clipboard -->
+    <path d="M 222 336
+             L 242 308
+             C 246 254, 276 206, 330 176
+             C 356 162, 382 153, 405 149
+             C 394 182, 377 215, 353 245
+             C 326 279, 290 301, 250 307
+             L 230 338
+             C 227 342, 219 340, 222 336 Z"
+          fill="url(#featherCut)" stroke="url(#featherCut)" stroke-width="14" stroke-linejoin="round" stroke-linecap="round"/>
+
+    <!-- Upper-Left Feather Vane (Bright Ice-White, with 2 graceful notches) -->
+    <path d="M 244 297
+             C 247 265, 259 236, 277 214
+             L 273 238
+             L 285 206
+             C 298 193, 314 182, 331 174
+             L 325 196
+             L 339 170
+             C 361 160, 382 154, 401 151
+             C 356 190, 304 238, 244 297 Z"
+          fill="url(#featherUpper)"/>
+
+    <!-- Lower-Right Feather Vane (Soft Luminous Sky-Cyan -> White, with 2 graceful notches) -->
+    <path d="M 253 301
+             C 281 298, 308 286, 331 267
+             L 304 268
+             L 338 258
+             C 354 243, 368 224, 380 203
+             L 354 209
+             L 384 195
+             C 392 181, 398 167, 402 153
+             C 358 194, 308 242, 253 301 Z"
+          fill="url(#featherLower)"/>
+
+    <!-- Central Curved Rachis Spine & Stem -->
+    <path d="M 224 335 C 266 280, 326 218, 396 156"
+          stroke="url(#featherCut)" stroke-width="6.5" stroke-linecap="round" fill="none"/>
+  </g>
+</svg>

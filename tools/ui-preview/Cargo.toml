@@ -1,0 +1,17 @@
+[package]
+name = "ui-preview"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Headless renderer that draws the FeatherClip windows with sample data, so UI changes can be
+# reviewed as PNGs without a desktop session. Not shipped.
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "renderer-software", "software-renderer-systemfonts", "compat-1-2", "system-tray", "backend-winit"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"
