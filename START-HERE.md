@@ -20,7 +20,7 @@ You are taking over development of FeatherClip, a clipboard-history app that syn
 - **Shares add straight away.** Android "Share › FeatherClip" must not ask for confirmation (an external review proposed a dialog; the owner rejected it).
 - **Privacy:** never put the owner's name, e-mail or home addresses in code, requests or bundles. Outbound requests use generic User-Agents ("FeatherClip Link Preview", "FeatherClip (library update check)").
 - **Signing:** the release keystore (`android/featherclip-release.jks`, `android/keystore.properties`) is deliberately not in this bundle. Build the debug variant, or ask the owner to sign.
-- **No commits:** the owner keeps changes uncommitted; there is no git history. Track your changes in `REVIEW.md` section 4 and the changelog instead.
+- **Commits:** the code is in a private GitHub repository. Commit only when the owner asks. Also record every change in `REVIEW.md` section 4 and the changelog.
 - **Releases:** bump `native/Cargo.toml` (workspace version) and `android/app/build.gradle.kts` (`versionCode`: 0.7.2 → 702, and `versionName`), update `Cargo.lock`, add a changelog entry, and copy it to the Android assets.
 - **Latest libraries,** betas allowed (`PLAN-0.5.md`).
 - **Verify on real UI** before calling a UI change done (emulator for Android, the desktop for Linux) and say plainly what was and wasn't checked.

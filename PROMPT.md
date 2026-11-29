@@ -17,7 +17,7 @@ Build the macOS version (Apple silicon, macOS 14+) following `MACOS.md` step by 
 - **Original work only.** Nothing from CrossPaste: no code, screens or wording, and nothing that looks like it.
 - **Don't modify** `assets/icon/*.svg` (my artwork). Render sizes from it.
 - **Privacy:** no personal data in code, requests, logs or files you hand back. Outbound requests use generic User-Agents.
-- **No commits.** Leave changes uncommitted. Record every change in `REVIEW.md` §4 and the changelog instead.
+- **Commit only when the owner asks.** Record every change in `REVIEW.md` §4 and the changelog as well.
 - **Ask first** before anything involving my Apple account (Developer ID, notarization), before choosing the default global shortcut, and before deleting anything you didn't create.
 - **Latest library versions** (betas allowed), pinned in the lockfiles. Keep Slint at the same version as Linux.
 
