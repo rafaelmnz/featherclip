@@ -95,3 +95,9 @@ with the same image.
 - Android: create `android/featherclip-release.jks` with `keytool -genkeypair` and
   `android/keystore.properties` with `storeFile`, `storePassword`, `keyAlias`, `keyPassword`.
 - macOS: see above. Developer ID signing and notarization are not part of these scripts.
+
+## Checked
+
+A fresh clone of this repository built both packages with the steps above. Its Linux
+package was byte for byte the released one: `featherclip_0.7.2_arm64.deb`, SHA-256
+`1cefabf9b4a780cf961a6001aad8ff132443a37aaecfa89ef1e27feacc9bd6f4`.
