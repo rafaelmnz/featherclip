@@ -1,0 +1,13 @@
+org.gnome.nautilus
+nautilus
+org.gnome.files
+nemo
+caja
+thunar
+pcmanfm
+pcmanfm-qt
+org.kde.dolphin
+dolphin
+com.rastersoft.ding
+com.desktop.ding
+ding

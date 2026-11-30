@@ -1,7 +1,8 @@
 //! Headless FeatherClip node for manual sync testing against real devices.
 //!
 //! cargo run -p featherclip-core --example node -- <data-dir> <name> <port>
-//! Commands (stdin): open (accept a device) | join <host:port or link> | code <code> |
+//! Commands (stdin): open (show a code) | join <code or link> | joinat <host:port> <code> |
+//! allow yes|no | newcode |
 //! file <path> | add <text> | pin <id> | delete <id> | list | peers | quit
 
 use featherclip_core::devices::{Devices, Event, Options, Request};
@@ -31,9 +32,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::Changed => println!("event: changed"),
-            Event::PairingLink(link) => println!("event: link {link}"),
-            Event::ShowCode(code) => println!("event: show code {code:?}"),
-            Event::EnterCode => println!("event: enter the code"),
+            Event::PairingCode { code, link } => println!("event: code {code} link {link}"),
+            Event::AskAllow(name) => println!("event: allow {name:?}? (answer: allow yes|no)"),
+            Event::AwaitingApproval => println!("event: waiting for the other device"),
             Event::PairedWith(name) => println!("event: paired with {name}"),
             Event::PairResult(result) => println!("event: pair {:?}", result.map(|d| d.name)),
             Event::Paired(_) => println!("event: paired"),
@@ -49,8 +50,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let result: Result<(), Box<dyn std::error::Error>> = (|| {
             match parts.next().unwrap_or("") {
                 "open" => devices.request(Request::OpenPairing)?,
-                "join" => devices.request(Request::Join(parts.next().ok_or("host")?.into()))?,
-                "code" => devices.request(Request::Code(parts.next().ok_or("code")?.into()))?,
+                "join" => devices.request(Request::Join(parts.next().ok_or("code")?.into()))?,
+                "joinat" => {
+                    let address = parts.next().ok_or("address")?.into();
+                    let code = parts.next().ok_or("code")?.into();
+                    devices.request(Request::JoinAddress { address, code })?
+                }
+                "allow" => devices.request(Request::Allow(parts.next() == Some("yes")))?,
+                "newcode" => devices.request(Request::NewCode)?,
                 "add" => {
                     let text = line.split_once(' ').map(|x| x.1).ok_or("text")?;
                     println!("added: {}", store.capture(&Clip::text(text.into()))?);

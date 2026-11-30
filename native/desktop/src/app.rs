@@ -76,13 +76,11 @@ impl<P: Platform> App<P> {
             return;
         };
         if screen == Screen::AddDevice {
-            ui.set_manual_address("".into());
-            ui.set_manual_port(devices::DEFAULT_PORT.to_string().into());
-            ui.set_device_address("".into());
+            ui.set_join_code("".into());
+            ui.set_join_code_chars(Default::default());
             if ui.get_devices_available() {
                 ui.set_device_notice("".into());
             }
-            ui.set_pairing_step(false);
         }
         ui.set_screen(screen);
         ui.set_heading(screens::title(screen).into());
@@ -111,6 +109,7 @@ impl<P: Platform> App<P> {
         } else if self.pairing_open.replace(false) {
             self.device_request(DeviceRequest::ClosePairing);
             ui.set_shown_code(Default::default());
+            ui.set_allow_name("".into());
         }
         if screen == Screen::Ocr {
             self.update_ocr_languages(&ui);
@@ -316,6 +315,19 @@ impl<P: Platform> App<P> {
                 }
             }
             "open-pairing" => self.open_pairing(),
+            "new-code" => {
+                if let Some(ui) = self.main.upgrade() {
+                    ui.set_code_notice("".into());
+                }
+                self.device_request(DeviceRequest::NewCode);
+            }
+            "allow" | "deny" => {
+                let allow = key == "allow";
+                if let Some(ui) = self.main.upgrade() {
+                    ui.set_allow_name("".into());
+                }
+                self.device_request(DeviceRequest::Allow(allow));
+            }
             "cancel-join" => {
                 self.device_request(DeviceRequest::CancelJoin);
                 if let Some(ui) = self.main.upgrade() {
@@ -431,28 +443,18 @@ impl<P: Platform> App<P> {
         }
     }
 
-    fn submit_code(&self, code: String) {
-        if self.device_request(DeviceRequest::Code(code))
-            && let Some(ui) = self.main.upgrade()
-        {
-            ui.set_device_notice("".into());
-            ui.set_pairing(true);
-        }
-    }
-
-    fn confirm_device_address(&self, host: &str, port: &str) {
+    /// Join the device showing this code (found on the local network, or over the internet).
+    fn join_device(&self, code: &str) {
         let Some(ui) = self.main.upgrade() else {
             return;
         };
-        match pairing_endpoint(host, port) {
-            Ok(endpoint) => {
-                if self.device_request(DeviceRequest::Join(endpoint.clone())) {
-                    ui.set_device_address(endpoint.into());
-                    ui.set_device_notice("".into());
-                    ui.set_pairing(true);
-                }
-            }
-            Err(message) => ui.set_device_notice(message.into()),
+        let Some(code) = devices::canonical_code(code) else {
+            ui.set_device_notice("Enter the 8-character code shown on the other device.".into());
+            return;
+        };
+        if self.device_request(DeviceRequest::Join(code)) {
+            ui.set_device_notice("Looking for the device…".into());
+            ui.set_pairing(true);
         }
     }
 
@@ -462,13 +464,22 @@ impl<P: Platform> App<P> {
         };
         match event {
             DeviceEvent::Paired(peers) => ui.set_paired_devices(self.peer_model(peers)),
-            DeviceEvent::EnterCode => {
-                ui.set_pairing(false);
-                ui.set_pairing_step(true);
+            DeviceEvent::AwaitingApproval => {
+                ui.set_device_notice("Accept the request on the other device.".into());
+            }
+            DeviceEvent::AskAllow(Some(name)) => {
+                ui.set_allow_name(name.into());
+                if ui.get_screen() != Screen::Pairing {
+                    self.navigate(Screen::Pairing);
+                }
+                self.show_main();
+            }
+            DeviceEvent::AskAllow(None) => {
+                ui.set_allow_name("".into());
+                ui.set_code_notice("".into());
             }
             DeviceEvent::PairResult(result) => {
                 ui.set_pairing(false);
-                ui.set_pairing_step(false);
                 match result {
                     Ok(devices::PairedDevice { name, settings }) => {
                         let adopted = match settings {
@@ -490,35 +501,24 @@ impl<P: Platform> App<P> {
                     Err(error) => ui.set_device_notice(error.into()),
                 }
             }
-            DeviceEvent::PairingLink(link) => {
+            DeviceEvent::PairingCode { code, link } => {
                 ui.set_pairing_qr(pairing_qr(&link));
-                let port = self.devices.as_ref().map_or(devices::DEFAULT_PORT, |devices| devices.port());
-                let addresses: Vec<String> = devices::local_interfaces()
-                    .into_iter()
-                    .map(|(_, address)| format!("{}:{port}", address.ip))
-                    .collect();
-                ui.set_pairing_addresses(addresses.join(" or ").into());
-            }
-            DeviceEvent::ShowCode(Some(code)) => {
                 ui.set_shown_code(screens::model(code.chars().map(|c| c.to_string().into()).collect()));
                 ui.set_code_seconds(devices::CODE_LIFETIME.as_secs() as i32);
-                if ui.get_screen() != Screen::Pairing {
-                    self.navigate(Screen::Pairing);
-                }
-                self.show_main();
-            }
-            DeviceEvent::ShowCode(None) => {
-                ui.set_shown_code(Default::default());
-                ui.set_code_seconds(0);
             }
             DeviceEvent::PairedWith(name) => {
                 self.pairing_open.set(false);
+                ui.set_allow_name("".into());
+                ui.set_code_notice("".into());
                 ui.set_device_notice(format!("Paired with {name}").into());
                 self.navigate(Screen::Devices);
             }
             DeviceEvent::PairingClosed => {
                 self.pairing_open.set(false);
+                ui.set_allow_name("".into());
                 ui.set_pairing_qr(Default::default());
+                ui.set_shown_code(Default::default());
+                ui.set_code_seconds(0);
                 ui.set_code_notice("Pairing closed after too many wrong codes.".into());
             }
             // Another device changed the shared history (new clips, pins, edits, deletions).
@@ -1234,6 +1234,14 @@ impl<P: Platform> App<P> {
                 ui.on_select_card(move |index, control, shift| select((index, control, shift)));
                 let remove = self.handler(|app, (id, selection)| app.remove_clip(id, selection));
                 ui.on_remove_item(move |id, selection| remove((id, selection)));
+                let weak = ui.as_weak();
+                ui.on_unpinned_from(move |start| {
+                    let Some(ui) = weak.upgrade() else { return -1 };
+                    let items = ui.get_items();
+                    (start.max(0) as usize..items.row_count())
+                        .find(|&index| items.row_data(index).is_some_and(|row| !row.pinned))
+                        .map_or(-1, |index| index as i32)
+                });
                 ui.on_show_main(self.action(|app| {
                     app.close_history_then(|app| {
                         app.navigate(Screen::Settings);
@@ -1418,13 +1426,18 @@ impl<P: Platform> App<P> {
         P::play_chime();
     }
 
-    fn add_file(&self, path: &std::path::Path) {
-        let result = files::add(&self.store.borrow(), path, None);
-        match result {
-            Ok(true) => self.update_history(),
-            Ok(false) => self.set_status("That file is already in your history"),
-            Err(error) => self.set_status(error.to_string()),
+    /// One file from + › Add file: a picture becomes an image clip (named after the file)
+    /// when it fits the image limit, anything else a file clip. `Ok(false)`: already there.
+    fn add_picked(&self, path: &std::path::Path) -> Result<bool, String> {
+        if is_image_file(path)
+            && let Ok(clip) = images::image_from_file(path)
+        {
+            let limit = self.store.borrow().number("image-clip-limit", 48, 1, 48);
+            if clip.size() <= limit * history::MIB {
+                return self.store.borrow().capture(&clip).map_err(|error| error.to_string());
+            }
         }
+        files::add(&self.store.borrow(), path, None).map_err(|error| error.to_string())
     }
 
     /// Opens an image clip in the default image app, from a private copy named like the
@@ -1539,39 +1552,36 @@ impl<P: Platform> App<P> {
                 if !folder {
                     self.show_history();
                 }
-                match result {
-                    Ok(Some(path)) if !folder && is_image_file(&path) => {
-                        // Pictures become image clips (named after the file); anything else a file clip.
-                        match images::image_from_file(&path) {
-                            Ok(clip) => {
-                                let limit = self.store.borrow().number("image-clip-limit", 48, 1, 48);
-                                if clip.size() <= limit * history::MIB {
-                                    self.clipboard_event(EventMessage::Captured(clip));
-                                } else {
-                                    self.add_file(&path);
-                                }
-                            }
-                            Err(_) => self.add_file(&path),
-                        }
-                    }
-                    Ok(Some(path)) => {
-                        let outcome = {
-                            let store = self.store.borrow();
-                            if folder {
-                                files::set_folder(&store, &path).map(|_| true)
-                            } else {
-                                files::add(&store, &path, None)
-                            }
-                        };
+                let paths = match result {
+                    Ok(paths) => paths,
+                    Err(error) => return self.set_status(error),
+                };
+                if folder {
+                    if let Some(path) = paths.first() {
+                        let outcome = files::set_folder(&self.store.borrow(), path);
                         match outcome {
-                            Ok(_) if folder => self.update_settings(),
-                            Ok(true) => self.update_history(),
-                            Ok(false) => self.set_status("That file is already in your history"),
+                            Ok(_) => self.update_settings(),
                             Err(error) => self.set_status(error.to_string()),
                         }
                     }
-                    Ok(None) => {}
-                    Err(error) => self.set_status(error),
+                    return;
+                }
+                // Each picked file becomes its own clip, in the order picked.
+                let (mut added, mut repeated, mut failed) = (0, 0, None);
+                for path in &paths {
+                    match self.add_picked(path) {
+                        Ok(true) => added += 1,
+                        Ok(false) => repeated += 1,
+                        Err(error) => failed = Some(error),
+                    }
+                }
+                self.update_history();
+                if let Some(error) = failed {
+                    self.set_status(error);
+                } else if repeated > 0 && added == 0 {
+                    self.set_status(if repeated == 1 { "That file is already in your history" } else { "Those files are already in your history" });
+                } else if repeated > 0 {
+                    self.set_status(format!("Added {added}; {repeated} already in your history"));
                 }
             }
             EventMessage::Status(message) => self.set_status(message),
@@ -1611,25 +1621,6 @@ impl<P: Platform> App<P> {
     }
 }
 
-fn pairing_endpoint(host: &str, port: &str) -> Result<String, &'static str> {
-    let port = port
-        .trim()
-        .parse::<u16>()
-        .ok()
-        .filter(|port| *port > 0)
-        .ok_or("Enter a port between 1 and 65535.")?;
-    let host = host.trim();
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return Ok(std::net::SocketAddr::new(ip, port).to_string());
-    }
-    let host = url::Host::parse(host).map_err(|_| "Enter an IP address or hostname.")?;
-    let endpoint = format!("{host}:{port}");
-    if endpoint.len() > 253 {
-        return Err("The device address is too long.");
-    }
-    Ok(endpoint)
-}
-
 fn platform_icon(platform: &str) -> &'static str {
     match platform {
         "Android" => "phone",
@@ -1656,7 +1647,7 @@ fn seen_ago(seen: Option<i64>) -> String {
     }
 }
 
-fn pairing_qr(code: &str) -> slint::Image {
+pub(crate) fn pairing_qr(code: &str) -> slint::Image {
     let Ok(qr) = qrcode::QrCode::new(code.as_bytes()) else {
         return slint::Image::default();
     };
@@ -1960,20 +1951,16 @@ pub fn run<P: Platform>(
     let adjust = app.handler(|app, (row, value)| app.adjust_setting(row, value));
     main.on_adjust(move |row, value| adjust((row, value)));
     main.on_refresh_stats(app.action(|app| app.update_statistics()));
-    let address = app.handler(|app, (host, port): (SharedString, SharedString)| {
-        app.confirm_device_address(&host, &port);
-    });
-    main.on_confirm_device_address(move |host, port| address((host, port)));
-    main.on_step_manual_port(app.handler(|app, step: i32| {
+    main.on_code_typed(app.handler(|app, text: SharedString| {
         if let Some(ui) = app.main.upgrade() {
-            let port = ui
-                .get_manual_port()
-                .parse::<u16>()
-                .unwrap_or(devices::DEFAULT_PORT);
-            ui.set_manual_port((i32::from(port) + step).clamp(1, 65535).to_string().into());
+            let code = devices::typed_code(&text);
+            ui.set_join_code_chars(screens::model(code.chars().map(|c| c.to_string().into()).collect()));
+            if code != text.as_str() {
+                ui.set_join_code(code.into());
+            }
         }
     }));
-    main.on_submit_code(app.handler(|app, code: SharedString| app.submit_code(code.into())));
+    main.on_join_device(app.handler(|app, code: SharedString| app.join_device(&code)));
     main.on_forget_device(app.handler(|app, id: SharedString| {
         app.device_request(DeviceRequest::Forget(id.into()));
     }));

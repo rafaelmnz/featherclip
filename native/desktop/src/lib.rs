@@ -14,6 +14,8 @@ mod characters;
 pub mod dock;
 pub mod images;
 mod previews;
+#[cfg(test)]
+mod keyboard_tests;
 pub mod screens;
 
 pub use app::{App, run};
@@ -39,7 +41,7 @@ pub enum LaunchMode {
 /// Messages from the platform's worker threads to the app (clipboard, file chooser, shortcut).
 pub enum EventMessage<S> {
     Captured(Clip),
-    PathChosen { folder: bool, result: Result<Option<PathBuf>, String> },
+    PathChosen { folder: bool, result: Result<Vec<PathBuf>, String> },
     Cut(i32, [u8; 32]),
     Status(String),
     /// Automatic paste permission changed (Linux: the Wayland remote-desktop portal).
@@ -173,8 +175,9 @@ pub trait Platform: Sized + 'static {
     /// Platform work that needs the running app (Linux: the pointer-size watcher).
     fn started(_app: &std::rc::Rc<App<Self>>) {}
 
-    /// + › Add file, or Settings › Files › folder when `folder` is set. Runs on a worker thread.
-    fn choose_path(folder: bool) -> history::Result<Option<PathBuf>>;
+    /// Add file (several files allowed), or the synced-files folder in Settings when
+    /// `folder` is set (one). Empty when cancelled. Runs on a worker thread.
+    fn choose_path(folder: bool) -> history::Result<Vec<PathBuf>>;
     /// Opens a file in its default app.
     fn open_path(path: &Path) -> history::Result<()>;
     /// Private folder for the copies "Open image" hands to the image viewer.

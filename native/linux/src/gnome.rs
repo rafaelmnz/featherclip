@@ -40,11 +40,43 @@ pub fn capture_focus(connection: &Connection) -> Option<(FocusTarget, [i32; 4])>
     })
 }
 
+/// File managers and desktop-icon views: they save a pasted image as "Pasted image.png"
+/// whenever image data is offered (Files 51 checks for an image first), so they get the
+/// image as a named file only.
+/// Shared with the GNOME Shell integration, which reports when one of them is in front.
+const FILE_MANAGERS: &str = include_str!("../gnome-extension/file-managers.txt");
+
 impl FocusTarget {
+    /// Whether the target is a file manager or the desktop. False when the GNOME Shell
+    /// integration is too old to say (it is updated at the next login).
+    pub fn is_file_manager(&self) -> bool {
+        let Ok(proxy) = Proxy::new(&self.connection, INTEGRATION, INTEGRATION_PATH, INTEGRATION) else {
+            return false;
+        };
+        let ids: String = proxy.call("TargetApp", &(self.token,)).unwrap_or_default();
+        is_file_manager_id(&ids)
+    }
+
     pub fn paste(self) -> Result<bool> {
         let proxy = Proxy::new(&self.connection, INTEGRATION, INTEGRATION_PATH, INTEGRATION)?;
         Ok(proxy.call("Paste", &(self.token,))?)
     }
+}
+
+fn is_file_manager_id(ids: &str) -> bool {
+    ids.lines().any(|id| {
+        let id = id.trim().to_lowercase();
+        let id = id.strip_suffix(".desktop").unwrap_or(&id);
+        FILE_MANAGERS.split_whitespace().any(|manager| manager == id)
+    })
+}
+
+/// Asks the GNOME Shell integration to report (through `FileManagerFocused`) whether a
+/// file manager is in front, or to stop. False when the integration cannot (too old).
+pub fn watch_focus(connection: &Connection, enable: bool) -> bool {
+    Proxy::new(connection, INTEGRATION, INTEGRATION_PATH, INTEGRATION)
+        .and_then(|proxy| proxy.call::<_, ()>("WatchFocus", &(enable,)))
+        .is_ok()
 }
 
 pub struct DragPosition {
@@ -482,4 +514,18 @@ fn is_shortcut_command(value: &str, command: &str) -> bool {
         || (executable.starts_with('/')
             && executable.rsplit('/').next() == Some(command)
             && !executable.chars().any(char::is_whitespace))
+}
+
+#[cfg(test)]
+mod file_manager_tests {
+    use super::is_file_manager_id;
+
+    #[test]
+    fn recognises_file_managers_and_the_desktop() {
+        assert!(is_file_manager_id("org.gnome.Nautilus.desktop\norg.gnome.Nautilus\norg.gnome.Nautilus"));
+        assert!(is_file_manager_id("\ncom.rastersoft.ding"));
+        assert!(is_file_manager_id("nemo"));
+        assert!(!is_file_manager_id("org.gnome.TextEditor.desktop\ngnome-text-editor"));
+        assert!(!is_file_manager_id(""));
+    }
 }

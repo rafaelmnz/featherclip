@@ -31,8 +31,8 @@ enum class Screen(val title: String) {
     About("About"), Security("Security"), Libraries("Libraries"), Changelog("Change log"),
 }
 
-/** Joining a device: scan its QR code, then type the code it shows. */
-enum class JoinStep { Scan, Connecting, EnterCode, Checking }
+/** Joining a device: type the code it shows (or scan its QR code), then wait for its "Allow". */
+enum class JoinStep { Idle, Searching, Waiting }
 
 data class Transfer(val received: Long, val total: Long)
 
@@ -49,12 +49,14 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
     var addresses by mutableStateOf("")
     var port by mutableStateOf(24940)
     var peers by mutableStateOf(emptyList<Peer>())
-    /** Pairing page: the QR link this phone shows, and the one-time code once a device scanned it. */
+    /** Pairing page: the code this phone shows (valid until codeExpires) and its QR link. */
+    var pairingCode by mutableStateOf<String?>(null)
     var pairingLink by mutableStateOf("")
     var pairingClosed by mutableStateOf(false)
-    var shownCode by mutableStateOf<String?>(null)
     var codeExpires by mutableStateOf(0L)
-    var joinStep by mutableStateOf(JoinStep.Scan)
+    /** A device typed this phone's code: "Allow <name> to connect?". */
+    var allowName by mutableStateOf<String?>(null)
+    var joinStep by mutableStateOf(JoinStep.Idle)
     /** Bumped when the activity resumes, so pages re-read system settings. */
     var resumeTick by mutableStateOf(0)
     /** Whether the app is on screen (resumed): nothing refreshes or probes otherwise. */
@@ -170,28 +172,29 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
                 if (total > 0 && received >= total) transfers.remove(uid) else transfers[uid] = Transfer(received, total)
             }
             "paired" -> loadDevices()
-            "pairingLink" -> {
+            "pairingCode" -> {
+                pairingCode = event.optString("code")
                 pairingLink = event.optString("link")
+                codeExpires = System.currentTimeMillis() + event.optLong("seconds", 30) * 1000
                 pairingClosed = false
             }
             "pairingClosed" -> {
                 pairingClosed = true
                 pairingLink = ""
-                shownCode = null
+                pairingCode = null
+                allowName = null
             }
-            "showCode" -> {
-                shownCode = event.optString("code").takeIf { it.isNotEmpty() && it != "null" }
-                codeExpires = System.currentTimeMillis() + 30_000
-            }
+            "askAllow" -> allowName = event.optString("name").takeIf { !event.isNull("name") && it.isNotEmpty() }
+            "awaitingApproval" -> joinStep = JoinStep.Waiting
             "pairedWith" -> {
-                shownCode = null
+                pairingCode = null
+                allowName = null
                 message("Paired with ${event.optString("name")}")
                 loadDevices()
                 navigate(Screen.Devices)
             }
-            "enterCode" -> joinStep = JoinStep.EnterCode
             "pairResult" -> {
-                joinStep = JoinStep.Scan
+                joinStep = JoinStep.Idle
                 if (event.optBoolean("ok")) {
                     message("Paired with ${event.optString("name")}")
                     loadDevices()

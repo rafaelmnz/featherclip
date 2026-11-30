@@ -43,9 +43,13 @@ pub fn check_port(port: u16) -> Result<()> {
 pub const CODE_LIFETIME: Duration = Duration::from_secs(30);
 /// Pairing closes by itself if the Pairing screen is left open this long.
 const PAIRING_WINDOW: Duration = Duration::from_secs(10 * 60);
-/// Failed attempts allowed per pairing session before it closes. Every attempt gets a new
-/// random code (one guess in 32^6), so this is a backstop, not the guessing defence; a low
-/// limit only let anyone on the network close pairing with a few junk connections.
+/// How long the device showing the code waits for the person to allow a joining device.
+const ALLOW_WAIT: Duration = Duration::from_secs(60);
+/// How long the joining device listens for the device showing its code on the network.
+const DISCOVERY_WAIT: Duration = Duration::from_millis(1500);
+/// Failed attempts allowed per pairing session before it closes. A code has 40 random bits
+/// and SPAKE2 allows one guess per connection, so this is a backstop, not the guessing
+/// defence; a low limit only let anyone on the network close pairing with junk connections.
 const MAX_FAILED_CODES: u8 = if cfg!(test) { 3 } else { 20 };
 /// Pause after a failed attempt before the next one is accepted.
 const FAILED_CODE_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
@@ -153,6 +157,9 @@ struct PairAnnouncement {
     identity: Identity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settings: Option<Portable>,
+    /// Where the device can be reached (needed when pairing went over the internet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reach: Option<Hello>,
 }
 
 #[derive(Debug)]
@@ -315,28 +322,34 @@ impl State {
 }
 
 pub enum Request {
-    /// Pairing screen opened: accept one new device until it closes.
+    /// Pairing screen opened: show a code and accept one new device until it closes.
     OpenPairing,
+    /// Pairing screen: a fresh code (and QR code); the previous one stops working.
+    NewCode,
     ClosePairing,
-    /// Joining device: a scanned pairing link, or an address typed by hand.
+    /// Joining device: the code shown on the other device, or its scanned QR link.
     Join(String),
-    /// Joining device: the one-time code shown on the other device.
-    Code(String),
+    /// Joining device: a known address of the device showing this code. Not offered in the
+    /// apps (they only take the code); used by tests and `examples/node.rs`.
+    JoinAddress { address: String, code: String },
+    /// Device showing the code: the person's answer to "Allow … to connect?".
+    Allow(bool),
     CancelJoin,
     Forget(String),
 }
 
 pub enum Event {
     Paired(Vec<Peer>),
-    /// Pairing is open: the link for the QR code (this device's addresses and port).
-    PairingLink(String),
+    /// Pairing is open with this code (valid for `CODE_LIFETIME`) and the link for its QR
+    /// code (the code plus this device's addresses and port).
+    PairingCode { code: String, link: String },
     PairingClosed,
-    /// A device connected to pair: show this one-time code (None: hide it again).
-    ShowCode(Option<String>),
+    /// A device entered the right code: ask whether to allow it (None: hide the question).
+    AskAllow(Option<String>),
     /// This device accepted a new device with this name.
     PairedWith(String),
-    /// Joining device: connected; ask the person for the code shown on the other device.
-    EnterCode,
+    /// Joining device: the code was right; waiting for the person at the other device.
+    AwaitingApproval,
     PairResult(std::result::Result<PairedDevice, String>),
     /// Other devices changed the history: reload it.
     Changed,
@@ -401,11 +414,20 @@ struct PairingWindow {
     failures: u8,
     /// After a failed attempt, the next one waits until then (slows guessing and junk).
     retry_after: Option<Instant>,
+    /// The code on screen and when it expires.
+    code: Option<(String, Instant)>,
+    /// Takes the person's answer to "Allow … to connect?".
+    answer: Option<SyncSender<bool>>,
 }
 
 impl PairingWindow {
     fn open(&self) -> bool {
         self.until.is_some_and(|until| until > Instant::now())
+    }
+
+    /// The code on screen while pairing is open and the code has not expired.
+    fn current_code(&self) -> Option<(String, Instant)> {
+        self.code.clone().filter(|(_, expires)| self.open() && *expires > Instant::now())
     }
 }
 
@@ -423,8 +445,10 @@ struct Hub {
     seen: Mutex<HashMap<String, i64>>,
     probes: AtomicU64,
     pairing: Mutex<PairingWindow>,
-    /// Joining device: hands the typed code to the waiting join.
-    joining: Mutex<Option<SyncSender<Option<String>>>>,
+    /// Joining device: set to stop the join in progress.
+    joining: Mutex<Option<Arc<AtomicBool>>>,
+    /// Pairing over the internet: the endpoint for the code on screen.
+    pairing_relay: Mutex<Option<Relay>>,
     reach: Mutex<HashMap<String, Reach>>,
     internet: Mutex<Option<Arc<Relay>>>,
     internet_until: Mutex<Option<Instant>>,
@@ -464,6 +488,53 @@ impl Hub {
     fn via_relay(&self, address: SocketAddr) -> bool {
         address.ip().to_canonical().is_loopback()
             && self.internet.lock().unwrap().as_ref().is_some_and(|relay| relay.carries(address))
+    }
+
+    /// Shows a fresh pairing code (the previous one stops working) and, with Sync over the
+    /// internet on, listens for it over the internet too.
+    fn new_code(self: &Arc<Self>) {
+        let code = match generate_code() {
+            Ok(code) => code,
+            Err(error) => return (self.notify)(Event::Status(error.to_string())),
+        };
+        self.pairing.lock().unwrap().code = Some((code.clone(), Instant::now() + CODE_LIFETIME));
+        (self.notify)(Event::PairingCode { link: pair_link(self.port, &code), code: code.clone() });
+        let old = self.pairing_relay.lock().unwrap().take();
+        // Tests stay off the internet.
+        let internet = self.options.lock().unwrap().internet && !cfg!(test);
+        let hub = self.clone();
+        let _ = thread::Builder::new().name("pairing-internet".into()).spawn(move || {
+            drop(old);
+            if !internet {
+                return;
+            }
+            let Ok(relay) = Relay::start_pairing(&code, hub.port) else { return };
+            // Keep it only if this code is still the one on screen.
+            let current = hub.pairing.lock().unwrap().current_code().is_some_and(|(shown, _)| shown == code);
+            if current {
+                *hub.pairing_relay.lock().unwrap() = Some(relay);
+            }
+        });
+    }
+
+    /// Stops accepting new devices (Pairing screen left, or a device was paired).
+    fn close_pairing(&self) {
+        {
+            let mut window = self.pairing.lock().unwrap();
+            window.until = None;
+            window.code = None;
+            if let Some(answer) = window.answer.take() {
+                let _ = answer.try_send(false);
+            }
+        }
+        if let Some(relay) = self.pairing_relay.lock().unwrap().take() {
+            // A few seconds' grace: the last reply to a device joining over the internet may
+            // still be on its way. A new code gets a new endpoint, so nothing new comes in.
+            let _ = thread::Builder::new().name("pairing-internet".into()).spawn(move || {
+                thread::sleep(Duration::from_secs(5));
+                drop(relay);
+            });
+        }
     }
 
     fn announce(&self) {
@@ -814,6 +885,7 @@ impl Devices {
             seen: Mutex::new(HashMap::new()),
             probes: AtomicU64::new(0),
             pairing: Mutex::new(PairingWindow::default()),
+            pairing_relay: Mutex::new(None),
             joining: Mutex::new(None),
             reach: Mutex::new(HashMap::new()),
             internet: Mutex::new(None),
@@ -929,21 +1001,42 @@ impl Devices {
                                 until: Some(Instant::now() + PAIRING_WINDOW),
                                 ..Default::default()
                             };
-                            command_notify(Event::PairingLink(pair_link(port)));
+                            command_hub.new_code();
+                        }
+                        Request::NewCode => {
+                            if command_hub.pairing.lock().unwrap().open() {
+                                command_hub.new_code();
+                            }
                         }
                         Request::ClosePairing => {
-                            command_hub.pairing.lock().unwrap().until = None;
+                            command_hub.close_pairing();
                         }
-                        Request::Join(target) => {
-                            let (codes, typed) = mpsc::sync_channel(1);
-                            if let Some(previous) = command_hub.joining.lock().unwrap().replace(codes) {
-                                let _ = previous.try_send(None);
+                        Request::Allow(allowed) => {
+                            if let Some(answer) = command_hub.pairing.lock().unwrap().answer.take() {
+                                let _ = answer.try_send(allowed);
+                            }
+                        }
+                        Request::Join(_) | Request::JoinAddress { .. } => {
+                            let target = match request {
+                                Request::Join(text) => JoinTarget::parse(&text),
+                                Request::JoinAddress { address, code } => JoinTarget::address(&address, &code),
+                                _ => unreachable!(),
+                            }
+                            .map_err(|error| error.to_string());
+                            let cancelled = Arc::new(AtomicBool::new(false));
+                            if let Some(previous) = command_hub.joining.lock().unwrap().replace(cancelled.clone()) {
+                                previous.store(true, Ordering::Relaxed);
                             }
                             let own = command_identity.lock().unwrap().clone();
                             let (state, notify, hub) =
                                 (command_state.clone(), command_notify.clone(), command_hub.clone());
                             let spawned = thread::Builder::new().name("device-join".into()).spawn(move || {
-                                let result = join(&target, &typed, &private, &own, &state, notify.as_ref());
+                                let result = target.map_err(Into::into).and_then(|target| {
+                                    join(&target, &cancelled, &own, &state, &hub, notify.as_ref())
+                                });
+                                if cancelled.load(Ordering::Relaxed) {
+                                    return;
+                                }
                                 if let Ok((_, id)) = &result {
                                     hub.kick(id);
                                     hub.announce();
@@ -956,14 +1049,9 @@ impl Devices {
                                 command_notify(Event::PairResult(Err("Could not start pairing".into())));
                             }
                         }
-                        Request::Code(code) => {
-                            if let Some(codes) = command_hub.joining.lock().unwrap().as_ref() {
-                                let _ = codes.try_send(Some(code));
-                            }
-                        }
                         Request::CancelJoin => {
-                            if let Some(codes) = command_hub.joining.lock().unwrap().take() {
-                                let _ = codes.try_send(None);
+                            if let Some(cancelled) = command_hub.joining.lock().unwrap().take() {
+                                cancelled.store(true, Ordering::Relaxed);
                             }
                         }
                         Request::Forget(id) => {
@@ -1228,6 +1316,16 @@ fn run_beacon(socket: UdpSocket, hub: &Arc<Hub>) {
             }
         };
         let packet = &buffer[..length];
+        // A joining device looking for the device that shows its code.
+        if packet.len() == 8 && &packet[..4] == DISCOVERY_QUESTION {
+            let shown = hub.pairing.lock().unwrap().current_code();
+            if let Some((code, _)) = shown
+                && discovery_query(&code) == packet
+            {
+                let _ = socket.send_to(&discovery_reply(packet, hub.port), source);
+            }
+            continue;
+        }
         let Some(nonce) = beacon::nonce(packet) else {
             continue;
         };
@@ -1272,7 +1370,7 @@ pub fn local_interfaces() -> Vec<(String, if_addrs::Ifv4Addr)> {
 
 /// Crockford base32: no I, L, O or U, so codes survive being read aloud.
 const CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const CODE_CHARS: usize = 6;
+const CODE_CHARS: usize = 8;
 
 fn generate_code() -> Result<String> {
     let mut random = [0; CODE_CHARS];
@@ -1283,27 +1381,35 @@ fn generate_code() -> Result<String> {
         .collect())
 }
 
-/// Link encoded in the pairing QR code: where to reach this device. It holds no secret;
-/// the one-time code shown after scanning is what proves the person is in front of it.
-pub fn pair_link(port: u16) -> String {
+/// Link encoded in the pairing QR code: the code on screen, plus where to reach this
+/// device so a phone that scans it connects at once.
+pub fn pair_link(port: u16, code: &str) -> String {
     let hosts: Vec<String> = local_interfaces()
         .into_iter()
         .map(|(_, address)| address.ip.to_string())
         .take(6)
         .collect();
-    format!("featherclip:pair?v=3&a={}&p={port}", hosts.join(","))
+    format!("featherclip:pair?v=4&c={code}&a={}&p={port}", hosts.join(","))
 }
 
-/// Reads a scanned pairing link: the addresses to try, in order.
-pub fn parse_pair_link(text: &str) -> Option<Vec<SocketAddr>> {
+/// A scanned pairing link: its code and the addresses to try first, in order.
+pub struct PairLink {
+    pub code: String,
+    pub addresses: Vec<SocketAddr>,
+}
+
+/// Reads a scanned pairing link (FeatherClip 0.8 or later).
+pub fn parse_pair_link(text: &str) -> Option<PairLink> {
     let query = text.trim().strip_prefix("featherclip:pair?")?;
     let mut hosts = Vec::new();
     let mut port = DEFAULT_PORT;
     let mut version = None;
+    let mut code = None;
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=')?;
         match key {
             "v" => version = Some(value),
+            "c" => code = canonical_code(value),
             "a" => {
                 hosts = value
                     .split(',')
@@ -1315,24 +1421,45 @@ pub fn parse_pair_link(text: &str) -> Option<Vec<SocketAddr>> {
             _ => {}
         }
     }
-    (version == Some("3") && !hosts.is_empty())
-        .then(|| hosts.into_iter().map(|host| SocketAddr::new(host, port)).collect())
+    (version == Some("4")).then_some(())?;
+    Some(PairLink { code: code?, addresses: hosts.into_iter().map(|host| SocketAddr::new(host, port)).collect() })
+}
+
+/// Whether a scanned link comes from an older FeatherClip (pairing changed in 0.8).
+pub fn is_old_pair_link(text: &str) -> bool {
+    text.trim().starts_with("featherclip:pair?") && parse_pair_link(text).is_none()
+}
+
+/// "ABCD-1234": the code as shown on screen.
+pub fn display_code(code: &str) -> String {
+    let (first, second) = code.split_at(code.len().min(4));
+    if second.is_empty() { first.to_owned() } else { format!("{first}-{second}") }
 }
 
 /// Upper case, no separators; O→0 and I/L→1, as people read them.
 pub fn canonical_code(code: &str) -> Option<String> {
     let mut canonical = String::with_capacity(CODE_CHARS);
     for character in code.trim().chars() {
-        let character = match character.to_ascii_uppercase() {
-            '-' | ' ' => continue,
-            'O' => '0',
-            'I' | 'L' => '1',
-            other if other.is_ascii() && CODE_ALPHABET.contains(&(other as u8)) => other,
-            _ => return None,
-        };
-        canonical.push(character);
+        if matches!(character, '-' | ' ') {
+            continue;
+        }
+        canonical.push(code_character(character)?);
     }
     (canonical.len() == CODE_CHARS).then_some(canonical)
+}
+
+/// What a code field shows while someone types: the valid characters so far, at most eight.
+pub fn typed_code(text: &str) -> String {
+    text.chars().filter_map(code_character).take(CODE_CHARS).collect()
+}
+
+fn code_character(character: char) -> Option<char> {
+    match character.to_ascii_uppercase() {
+        'O' => Some('0'),
+        'I' | 'L' => Some('1'),
+        other if other.is_ascii() && CODE_ALPHABET.contains(&(other as u8)) => Some(other),
+        _ => None,
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1361,7 +1488,7 @@ pub fn local_ipv4_addresses() -> String {
 pub fn is_pairing_code(clip: &Clip) -> bool {
     [&clip.body, &clip.search_text]
         .into_iter()
-        .any(|text| parse_pair_link(text).is_some())
+        .any(|text| text.trim().starts_with("featherclip:pair?"))
 }
 
 fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
@@ -1399,40 +1526,108 @@ fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
     Ok(addresses)
 }
 
-/// Joining device: reach the device showing the QR code, wait for the person to type
-/// the code it then shows, and exchange identities.
+/// What the joining device was given: a code (the device is found on the network or over
+/// the internet), a scanned link (code and addresses), or an address typed with the code.
+pub struct JoinTarget {
+    code: String,
+    addresses: Vec<SocketAddr>,
+    /// Look for the device on the network and over the internet too.
+    search: bool,
+}
+
+impl JoinTarget {
+    fn parse(text: &str) -> Result<Self> {
+        if let Some(link) = parse_pair_link(text) {
+            return Ok(Self { code: link.code, addresses: link.addresses, search: true });
+        }
+        if is_old_pair_link(text) {
+            return Err("This QR code is from an older FeatherClip. Update FeatherClip on that device.".into());
+        }
+        let code = canonical_code(text).ok_or("Enter the 8-character code shown on the other device")?;
+        Ok(Self { code, addresses: Vec::new(), search: true })
+    }
+
+    fn address(address: &str, code: &str) -> Result<Self> {
+        let code = canonical_code(code).ok_or("Enter the 8-character code shown on the other device")?;
+        Ok(Self { code, addresses: addresses(address, DEFAULT_PORT)?, search: false })
+    }
+}
+
+/// Joining device: find the device showing the code (given addresses, then the local
+/// network, then the internet), prove the code, and wait for the person there to allow it.
 fn join(
-    target: &str,
-    typed: &Receiver<Option<String>>,
-    private: &Key,
+    target: &JoinTarget,
+    cancelled: &AtomicBool,
     own: &Identity,
     shared: &Shared,
+    hub: &Arc<Hub>,
     notify: &Notify,
 ) -> Result<(PairedDevice, String)> {
-    let candidates = match parse_pair_link(target) {
-        Some(candidates) => candidates,
-        None => addresses(target, DEFAULT_PORT)?,
+    let stop = || -> Result<()> {
+        if cancelled.load(Ordering::Relaxed) { Err("Pairing cancelled".into()) } else { Ok(()) }
     };
-    let (pairing, address) = candidates
-        .into_iter()
-        .find_map(|address| Pairing::open(address).ok().map(|pairing| (pairing, address)))
-        .ok_or("Could not reach the other device. Open Pairing there and check that both devices share a network.")?;
-    notify(Event::EnterCode);
-    let code = loop {
-        match typed.recv_timeout(Duration::from_secs(120)) {
-            Ok(Some(code)) => match canonical_code(&code) {
-                Some(code) => break code,
-                None => notify(Event::Status("Enter the 6-character code".into())),
-            },
-            Ok(None) | Err(_) => return Err("Pairing cancelled".into()),
+    let mut candidates = target.addresses.clone();
+    if target.search {
+        for found in discover(&target.code, hub.port) {
+            if !candidates.contains(&found) {
+                candidates.push(found);
+            }
         }
-    };
-    let (mut channel, remote) = pairing.join(private, &code)?;
+    }
+    let mut last_error: Option<String> = None;
+    for address in candidates {
+        stop()?;
+        let Ok(pairing) = Pairing::open(address) else { continue };
+        match finish_join(pairing, address, &target.code, own, shared, hub, notify) {
+            Ok(paired) => return Ok(paired),
+            Err(error) => last_error = Some(error.to_string()),
+        }
+    }
+    stop()?;
+    if target.search && last_error.is_none() && hub.options.lock().unwrap().internet {
+        let (_dial, stream) = relay::dial_pairing(&target.code)?;
+        stop()?;
+        let pairing = Pairing::over(stream)?;
+        let unknown = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+        return finish_join(pairing, unknown, &target.code, own, shared, hub, notify);
+    }
+    Err(last_error
+        .unwrap_or_else(|| {
+            if target.search {
+                "No device with this code was found. Check the code, or that the other device still shows it.".into()
+            } else {
+                "Could not reach the other device. Check the address, and that it shows Pairing.".into()
+            }
+        })
+        .into())
+}
+
+fn finish_join(
+    pairing: Pairing,
+    address: SocketAddr,
+    code: &str,
+    own: &Identity,
+    shared: &Shared,
+    hub: &Arc<Hub>,
+    notify: &Notify,
+) -> Result<(PairedDevice, String)> {
+    let (mut channel, remote) = pairing.join(&hub.private, code)?;
     if remote == own.public {
         return Err("Choose another device to pair with".into());
     }
-    channel.send(&serde_json::to_vec(own)?)?;
-    let response = read_pair_announcement(&mut channel, remote)?;
+    let announcement = PairAnnouncement {
+        identity: own.clone(),
+        settings: None,
+        reach: Some(own_hello(hub, &own.name)),
+    };
+    channel.send(&serde_json::to_vec(&announcement)?)?;
+    notify(Event::AwaitingApproval);
+    // The person at the other device has up to ALLOW_WAIT to answer.
+    channel
+        .wait_for_data(ALLOW_WAIT + Duration::from_secs(5))
+        .map_err(|_| "The other device did not allow pairing")?;
+    let response = read_pair_announcement(&mut channel, remote)
+        .map_err(|_| "The other device did not allow pairing")?;
     let name = response.identity.name.clone();
     let (peers, may_inherit) = {
         let mut state = shared.lock().unwrap();
@@ -1440,6 +1635,9 @@ fn join(
         (state.register(response.identity, address)?, first_peer)
     };
     notify(Event::Paired(peers));
+    if let Some(hello) = response.reach {
+        let _ = apply_hello(shared, remote, hello, notify);
+    }
     Ok((
         PairedDevice {
             name,
@@ -1449,9 +1647,96 @@ fn join(
     ))
 }
 
-/// Device showing the QR code: one joining device at a time, a fresh code for each,
-/// and the session closes after repeated wrong codes.
-fn show_code(
+/// Joining device: asks the local network which device shows a code starting like this
+/// one, and returns the addresses that answered. The question carries only a short hash
+/// of the first characters, so it says next to nothing about the code itself.
+fn discover(code: &str, own_port: u16) -> Vec<SocketAddr> {
+    let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return Vec::new() };
+    let _ = socket.set_broadcast(true);
+    let query = discovery_query(code);
+    let ports: BTreeSet<u16> = [DEFAULT_PORT, own_port].into_iter().collect();
+    let mut targets: Vec<Ipv4Addr> = local_interfaces().into_iter().filter_map(|(_, address)| address.broadcast).collect();
+    targets.push(Ipv4Addr::BROADCAST);
+    let deadline = Instant::now() + DISCOVERY_WAIT;
+    let mut next_send = Instant::now();
+    let mut found = Vec::new();
+    let mut buffer = [0; 16];
+    while Instant::now() < deadline {
+        if Instant::now() >= next_send {
+            next_send = Instant::now() + Duration::from_millis(400);
+            for target in &targets {
+                for port in &ports {
+                    let _ = socket.send_to(&query, (*target, *port));
+                }
+            }
+        }
+        let wait = next_send.min(deadline).saturating_duration_since(Instant::now()).max(Duration::from_millis(10));
+        let _ = socket.set_read_timeout(Some(wait));
+        if let Ok((length, source)) = socket.recv_from(&mut buffer)
+            && let Some(port) = discovery_answer(&buffer[..length], &query)
+        {
+            let address = SocketAddr::new(source.ip().to_canonical(), port);
+            if !found.contains(&address) {
+                found.push(address);
+                // Give other devices a moment to answer too, then stop.
+                return finish_discovery(&socket, &query, found);
+            }
+        }
+    }
+    found
+}
+
+fn finish_discovery(socket: &UdpSocket, query: &[u8; 8], mut found: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let mut buffer = [0; 16];
+    while let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+        let _ = socket.set_read_timeout(Some(wait.max(Duration::from_millis(1))));
+        match socket.recv_from(&mut buffer) {
+            Ok((length, source)) => {
+                if let Some(port) = discovery_answer(&buffer[..length], query) {
+                    let address = SocketAddr::new(source.ip().to_canonical(), port);
+                    if !found.contains(&address) {
+                        found.push(address);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    found
+}
+
+const DISCOVERY_QUESTION: &[u8; 4] = b"FCP?";
+const DISCOVERY_REPLY: &[u8; 4] = b"FCP!";
+
+/// "FCP?" and a 4-byte hash of the code's first three characters (15 bits of the code).
+fn discovery_query(code: &str) -> [u8; 8] {
+    let prefix = &code.as_bytes()[..code.len().min(3)];
+    let hash = blake3::derive_key("FeatherClip 4 pairing lookup", prefix);
+    let mut query = [0; 8];
+    query[..4].copy_from_slice(DISCOVERY_QUESTION);
+    query[4..].copy_from_slice(&hash[..4]);
+    query
+}
+
+/// "FCP!", the same hash, and the sync port of the device showing the code.
+fn discovery_reply(query: &[u8], port: u16) -> [u8; 10] {
+    let mut reply = [0; 10];
+    reply[..4].copy_from_slice(DISCOVERY_REPLY);
+    reply[4..8].copy_from_slice(&query[4..8]);
+    reply[8..].copy_from_slice(&port.to_be_bytes());
+    reply
+}
+
+fn discovery_answer(packet: &[u8], query: &[u8; 8]) -> Option<u16> {
+    (packet.len() == 10 && &packet[..4] == DISCOVERY_REPLY && packet[4..8] == query[4..8])
+        .then(|| u16::from_be_bytes([packet[8], packet[9]]))
+        .filter(|port| *port != 0)
+}
+
+/// Device showing the code: one joining device at a time. The code is checked with SPAKE2,
+/// then the person is asked to allow the device by name before identities are kept.
+fn welcome(
     mut pairing: Pairing,
     address: SocketAddr,
     own: &Identity,
@@ -1460,37 +1745,41 @@ fn show_code(
     notify: &Notify,
     hub: &Arc<Hub>,
 ) -> Result<()> {
-    {
+    let (code, expires) = {
         let mut window = hub.pairing.lock().unwrap();
-        if !window.open() || window.busy {
+        let Some((code, expires)) = window.current_code() else {
             return Err("Not accepting new devices".into());
+        };
+        if window.busy {
+            return Err("Another device is pairing".into());
         }
         window.busy = true;
         if let Some(wait) = window.retry_after.and_then(|at| at.checked_duration_since(Instant::now())) {
             drop(window);
             thread::sleep(wait);
         }
-    }
+        (code, expires)
+    };
     struct Busy<'a>(&'a Hub);
     impl Drop for Busy<'_> {
         fn drop(&mut self) {
-            self.0.pairing.lock().unwrap().busy = false;
-            (self.0.notify)(Event::ShowCode(None));
+            let mut window = self.0.pairing.lock().unwrap();
+            window.busy = false;
+            window.answer = None;
         }
     }
     let _busy = Busy(hub);
-    let code = generate_code()?;
-    let until = Instant::now() + CODE_LIFETIME;
-    notify(Event::ShowCode(Some(code.clone())));
     pairing.ready()?;
+    // The joining device sends its half at once; a few seconds' grace past the expiry.
+    let until = expires.max(Instant::now()) + Duration::from_secs(5);
     let (mut channel, remote) = match pairing.show(&hub.private, &code, until) {
         Ok(result) => result,
         Err(error) => {
             let mut window = hub.pairing.lock().unwrap();
             window.failures += 1;
             if window.failures >= MAX_FAILED_CODES {
-                window.until = None;
                 drop(window);
+                hub.close_pairing();
                 notify(Event::PairingClosed);
                 notify(Event::Status(format!("Pairing closed after {MAX_FAILED_CODES} failed attempts. Open it again to retry.")));
             } else {
@@ -1502,16 +1791,37 @@ fn show_code(
     if remote == own.public {
         return Err("Cannot pair a device with itself".into());
     }
-    let identity = read_pair_announcement(&mut channel, remote)?.identity;
-    let name = identity.name.clone();
-    let peers = shared.lock().unwrap().register(identity, address)?;
-    hub.pairing.lock().unwrap().until = None;
+    let joining = read_pair_announcement(&mut channel, remote)?;
+    let name = joining.identity.name.clone();
+    let (answer, answered) = mpsc::sync_channel(1);
+    hub.pairing.lock().unwrap().answer = Some(answer);
+    notify(Event::AskAllow(Some(name.clone())));
+    let allowed = answered.recv_timeout(ALLOW_WAIT).unwrap_or(false);
+    notify(Event::AskAllow(None));
+    if !allowed {
+        return Err(format!("{name} was not allowed to pair").into());
+    }
+    // Connections through the internet endpoint come from this device itself.
+    let address = if address.ip().to_canonical().is_loopback() {
+        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+    } else {
+        address
+    };
+    let peers = shared.lock().unwrap().register(joining.identity, address)?;
     notify(Event::Paired(peers));
+    if let Some(hello) = joining.reach {
+        let _ = apply_hello(shared, remote, hello, notify);
+    }
+    // The question may have waited longer than the handshake allows.
+    channel.keep_alive();
     let announcement = PairAnnouncement {
         identity: own.clone(),
         settings: Some(options.lock().unwrap().preferences.clone()),
+        reach: Some(own_hello(hub, &own.name)),
     };
-    channel.send(&serde_json::to_vec(&announcement)?)?;
+    let sent = channel.send(&serde_json::to_vec(&announcement)?);
+    hub.close_pairing();
+    sent?;
     notify(Event::PairedWith(name));
     hub.kick(&hex(&remote));
     hub.announce();
@@ -1541,7 +1851,7 @@ fn accept(
 ) -> Result<()> {
     let (mut channel, remote) = match Channel::accept(stream, &hub.private)? {
         Incoming::Pair(pairing) => {
-            return show_code(pairing, address, own, shared, options, notify, hub);
+            return welcome(pairing, address, own, shared, options, notify, hub);
         }
         Incoming::Sync(channel, remote) => (channel, remote),
     };
@@ -1698,6 +2008,10 @@ fn apply_hello(shared: &Shared, remote: Key, hello: Hello, notify: &Notify) -> R
                 updated.addresses.push(address);
             }
         }
+        // Paired over the internet: no address yet, so start with the first one announced.
+        if updated.address.ip().is_unspecified() && !updated.addresses.is_empty() {
+            updated.address = updated.addresses.remove(0);
+        }
         updated.addresses.truncate(MAX_ADDRESSES);
         let changed = updated.identity.name != current.identity.name
             || updated.internet != current.internet
@@ -1831,25 +2145,25 @@ mod tests {
 
         let open = || {
             server.request(Request::OpenPairing).unwrap();
-            let link = event(&server_rx, |event| match event {
-                Event::PairingLink(link) => Some(link),
+            let (code, link) = event(&server_rx, |event| match event {
+                Event::PairingCode { code, link } => Some((code, link)),
                 _ => None,
             });
             assert!(is_pairing_code(&Clip::text(link.clone())));
-            assert!(parse_pair_link(&link).is_some());
+            assert_eq!(parse_pair_link(&link).unwrap().code, code);
+            code
         };
-        let attempt = |code: Option<&str>| {
-            client.request(Request::Join(server_address.to_string())).unwrap();
-            let shown = event(&server_rx, |event| match event {
-                Event::ShowCode(Some(code)) => Some(code),
-                _ => None,
-            });
-            event(&client_rx, |event| matches!(event, Event::EnterCode).then_some(()));
-            let typed = code.map_or(shown.to_lowercase(), |code| {
-                // A wrong code that still has the right shape.
-                if canonical_code(code) == Some(shown.clone()) { "ZZZZZZ".into() } else { code.into() }
-            });
-            client.request(Request::Code(typed)).unwrap();
+        let attempt = |code: &str, allow: bool| {
+            client
+                .request(Request::JoinAddress { address: server_address.to_string(), code: code.to_lowercase() })
+                .unwrap();
+            if allow {
+                event(&server_rx, |event| matches!(event, Event::AskAllow(Some(name)) if name == "Client").then_some(()));
+                event(&client_rx, |event| matches!(event, Event::AwaitingApproval).then_some(()));
+                // People take a few seconds to answer: longer than any single network read.
+                thread::sleep(Duration::from_secs(4));
+                server.request(Request::Allow(true)).unwrap();
+            }
             event(&client_rx, |event| match event {
                 Event::PairResult(result) => Some(result),
                 _ => None,
@@ -1857,16 +2171,37 @@ mod tests {
         };
 
         // Enough wrong codes close pairing (3 in tests, 20 in the app); nothing is paired.
-        open();
+        let shown = open();
+        let wrong = if shown == "ZZZZZZZZ" { "YYYYYYYY" } else { "ZZZZZZZZ" };
         for _ in 0..3 {
-            assert!(attempt(Some("000000")).is_err());
+            assert!(attempt(wrong, false).is_err());
         }
         event(&server_rx, |event| matches!(event, Event::PairingClosed).then_some(()));
         assert!(Pairing::open(server_address).is_err());
         assert!(State::open(&server_path)?.configuration.peers.is_empty());
 
-        open();
-        let joined = attempt(None).unwrap();
+        // The right code, but the person at the server does not allow the device.
+        let shown = open();
+        client
+            .request(Request::JoinAddress { address: server_address.to_string(), code: display_code(&shown) })
+            .unwrap();
+        event(&server_rx, |event| matches!(event, Event::AskAllow(Some(_))).then_some(()));
+        server.request(Request::Allow(false)).unwrap();
+        let refused = event(&client_rx, |event| match event {
+            Event::PairResult(result) => Some(result),
+            _ => None,
+        });
+        assert!(refused.is_err());
+        assert!(State::open(&server_path)?.configuration.peers.is_empty());
+
+        // A fresh code replaces the old one, which then fails.
+        server.request(Request::NewCode).unwrap();
+        let fresh = event(&server_rx, |event| match event {
+            Event::PairingCode { code, .. } => Some(code),
+            _ => None,
+        });
+        assert_ne!(fresh, shown);
+        let joined = attempt(&fresh, true).unwrap();
         event(&server_rx, |event| match event {
             Event::PairedWith(name) => {
                 assert_eq!(name, "Client");
@@ -1891,6 +2226,8 @@ mod tests {
         );
         // Pairing closed after one device.
         assert!(Pairing::open(server_address).is_err());
+        // A device not showing a code does not answer the network search.
+        assert!(discover(&fresh, server_port).is_empty());
 
         client.rename("Studio laptop")?;
         let renamed = event(&server_rx, |event| match event {
@@ -1931,6 +2268,57 @@ mod tests {
         });
         assert!(peers.is_empty());
         assert!(State::open(&client_path)?.configuration.peers.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn codes_links_and_network_search_packets() {
+        let code = generate_code().unwrap();
+        assert_eq!(code.len(), 8);
+        assert_eq!(canonical_code(&display_code(&code).to_lowercase()), Some(code.clone()));
+        assert_eq!(canonical_code("abcd-12o4"), Some("ABCD1204".into()));
+        assert_eq!(canonical_code("ABC123"), None);
+        assert_eq!(typed_code("ab-c d1o4zzzz"), "ABCD104Z");
+        let link = pair_link(24940, &code);
+        let parsed = parse_pair_link(&link).unwrap();
+        assert_eq!(parsed.code, code);
+        assert!(parsed.addresses.iter().all(|address| address.port() == 24940));
+        assert!(is_old_pair_link("featherclip:pair?v=3&a=192.168.1.2&p=24940"));
+        assert!(!is_old_pair_link(&link));
+        assert!(JoinTarget::parse("featherclip:pair?v=3&a=192.168.1.2&p=24940").is_err());
+        let query = discovery_query(&code);
+        let reply = discovery_reply(&query, 24941);
+        assert_eq!(discovery_answer(&reply, &query), Some(24941));
+        // Another code (different first characters) does not match.
+        let other = if code.starts_with('Z') { "00000000" } else { "ZZZZZZZZ" };
+        assert_ne!(discovery_query(other), query);
+        assert_eq!(discovery_answer(&discovery_reply(&discovery_query(other), 1), &query), None);
+    }
+
+    #[test]
+    fn finds_the_device_showing_a_code_on_the_network() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let port = unused_port();
+        let (tx, rx) = mpsc::channel();
+        let server = Devices::listen(
+            &root.path().join("devices.json"),
+            "Shower",
+            port,
+            Options::from_store(&Store::open(&root.path().join("history.sqlite3"))?),
+            Arc::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        )?;
+        server.request(Request::OpenPairing)?;
+        let code = event(&rx, |event| match event {
+            Event::PairingCode { code, .. } => Some(code),
+            _ => None,
+        });
+        let found = discover(&code, port);
+        assert!(found.iter().any(|address| address.port() == port), "found {found:?}");
+        server.request(Request::ClosePairing)?;
+        thread::sleep(Duration::from_millis(100));
+        assert!(discover(&code, port).is_empty());
         Ok(())
     }
 }

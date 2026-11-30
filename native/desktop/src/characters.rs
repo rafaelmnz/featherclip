@@ -99,6 +99,7 @@ pub fn connect(
         );
         ModelRc::from(Rc::new(VecModel::from(list)))
     });
+    ui.on_character_name(|glyph| display_name(&glyph));
     let first = Names::default();
     ui.on_first_character(move |symbol_picker, query| {
         let query = query.trim().to_lowercase();
@@ -109,6 +110,25 @@ pub fn connect(
             .find(|glyph| !query.is_empty() && first.matches(glyph, symbol_picker, &query))
             .unwrap_or_default()
     });
+}
+
+/// The name shown when the pointer rests on a character: the CLDR name for an emoji
+/// ("Face with tears of joy"), the Unicode name for a symbol ("Rightwards arrow").
+pub fn display_name(glyph: &str) -> SharedString {
+    let name = match emojis::get(glyph) {
+        Some(emoji) => emoji.name().to_string(),
+        None => glyph
+            .chars()
+            .filter_map(unicode_names2::name)
+            .map(|name| name.to_string().to_lowercase().replace("vulgar fraction", "fraction"))
+            .collect::<Vec<_>>()
+            .join(" + "),
+    };
+    let mut characters = name.chars();
+    match characters.next() {
+        Some(first) => (first.to_uppercase().collect::<String>() + characters.as_str()).into(),
+        None => SharedString::new(),
+    }
 }
 
 fn title_row(title: SharedString) -> CharacterRow {
@@ -206,6 +226,14 @@ mod tests {
         let found = search(&[group("Arrows", &["←", "→"]), group("Units", &["€"])], |g| names.matches(g, true, "left"));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].glyphs.row_count(), 1);
+    }
+
+    #[test]
+    fn names_shown_on_hover() {
+        assert_eq!(display_name("😂"), "Face with tears of joy");
+        assert_eq!(display_name("→"), "Rightwards arrow");
+        assert_eq!(display_name("½"), "Fraction one half");
+        assert_eq!(display_name(""), "");
     }
 
     #[test]

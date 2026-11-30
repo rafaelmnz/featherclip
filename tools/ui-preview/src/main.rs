@@ -163,9 +163,8 @@ fn main_window(dark: bool, screen: Screen, name: &str, heading: &str) {
     ui.set_settings_open(matches!(screen, Screen::Settings | Screen::Appearance | Screen::Storage));
     ui.set_can_go_back(matches!(screen, Screen::Appearance | Screen::Storage));
     ui.set_pairing_qr(qr_like());
-    ui.set_shown_code(ModelRc::new(VecModel::from(vec![SharedString::from("7K4"), "Q2M".into()])));
-    ui.set_pairing_addresses("192.0.2.10:24940".into());
-    ui.set_code_seconds(212);
+    ui.set_shown_code(ModelRc::new(VecModel::from("7KQ2M9XD".chars().map(|c| SharedString::from(c.to_string())).collect::<Vec<_>>())));
+    ui.set_code_seconds(24);
     match screen {
         Screen::Settings => ui.set_groups(settings_groups()),
         Screen::Appearance => ui.set_groups(appearance_groups()),
@@ -180,10 +179,9 @@ fn main_window(dark: bool, screen: Screen, name: &str, heading: &str) {
     ui.set_ocr_languages(ModelRc::new(VecModel::from(vec![lang("por", "Portuguese", true), lang("spa", "Spanish", false)])));
     ui.set_active_ocr_languages(ModelRc::new(VecModel::from(vec![lang("eng", "English", true)])));
     ui.set_releases(ModelRc::new(VecModel::from(vec![ChangelogRelease {
-        version: "0.7.2".into(),
+        version: "0.8.0".into(),
         changes: ModelRc::new(VecModel::from(vec![SharedString::from("Security and reliability fixes."), "Shares are added straight away.".into()])),
     }])));
-    if screen == Screen::AddDevice { ui.set_manual_address("192.0.2.12".into()); ui.set_manual_port("24940".into()); }
     render(ui.window(), name, 660, 700);
 }
 

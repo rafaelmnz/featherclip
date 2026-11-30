@@ -43,6 +43,13 @@ const INTERFACE = `<node>
       <arg type="u" direction="in"/>
       <arg type="b" direction="out"/>
     </method>
+    <method name="TargetApp">
+      <arg type="u" direction="in"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="WatchFocus">
+      <arg type="b" direction="in"/>
+    </method>
     <method name="SetTrayIcon">
       <arg type="b" direction="in"/>
       <arg type="b" direction="out"/>
@@ -59,6 +66,10 @@ export default class FeatherClipIntegration extends Extension {
         this._token = 0;
         const [, content] = this.dir.get_child('terminal-apps.txt').load_contents(null);
         this._terminals = new Set(new TextDecoder().decode(content).trim().split(/\s+/));
+        const [, managers] = this.dir.get_child('file-managers.txt').load_contents(null);
+        this._fileManagers = new Set(new TextDecoder().decode(managers).trim().split(/\s+/));
+        this._focusWatch = 0;
+        this._fileManagerFocused = null;
         this._bus = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
         this._bus.export(Gio.DBus.session, BUS_PATH);
         this._name = Gio.bus_own_name_on_connection(Gio.DBus.session, BUS_NAME,
@@ -71,6 +82,7 @@ export default class FeatherClipIntegration extends Extension {
                 this._appOwner = owner;
             }, () => {
                 this._appOwner = null;
+                this._stopFocusWatch();
                 this._stopDragWatch();
                 this._dragCancelled = false;
                 this._destroyTray();
@@ -94,6 +106,8 @@ export default class FeatherClipIntegration extends Extension {
         this._keyboard = null;
         this._pointer = null;
         this._terminals = null;
+        this._stopFocusWatch();
+        this._fileManagers = null;
         Gio.bus_unwatch_name(this._appWatch);
         this._appOwner = null;
         this._destroyTray();
@@ -155,8 +169,8 @@ export default class FeatherClipIntegration extends Extension {
         this._trayIcon = null;
     }
 
-    _callApp(method) {
-        Gio.DBus.session.call(APP_NAME, APP_PATH, APP_NAME, method, null, null,
+    _callApp(method, parameters = null) {
+        Gio.DBus.session.call(APP_NAME, APP_PATH, APP_NAME, method, parameters, null,
             Gio.DBusCallFlags.NO_AUTO_START, 700, null, (bus, result) => {
                 try {
                     bus.call_finish(result);
@@ -297,6 +311,57 @@ export default class FeatherClipIntegration extends Extension {
         return Math.abs(pointerX - x) <= 3 && Math.abs(pointerY - y) <= 3 &&
             !(buttons & Clutter.ModifierType.BUTTON1_MASK) &&
             this._windowUnderPointer(pointerX, pointerY) === window;
+    }
+
+    // The app ids of a captured target (desktop id, WM class and instance, one per line),
+    // so the app can offer a file manager the image as a file only.
+    // While FeatherClip offers a copied image, it is told (directly, not broadcast) whether
+    // a file manager is in front, so it can offer the image there as a named file only.
+    WatchFocusAsync([enable], invocation) {
+        if (this._isFeatherClip(invocation)) {
+            if (!enable) {
+                this._stopFocusWatch();
+            } else if (!this._focusWatch) {
+                this._fileManagerFocused = null;
+                this._focusWatch = global.display.connect('notify::focus-window',
+                    () => this._reportFocus());
+                this._reportFocus();
+            }
+        }
+        invocation.return_value(null);
+    }
+
+    _stopFocusWatch() {
+        if (this._focusWatch)
+            global.display.disconnect(this._focusWatch);
+        this._focusWatch = 0;
+        this._fileManagerFocused = null;
+    }
+
+    _reportFocus() {
+        const window = global.display.focus_window;
+        let focused = false;
+        if (window) {
+            const app = Shell.WindowTracker.get_default().get_window_app(window);
+            focused = [app?.get_id(), window.get_wm_class(), window.get_wm_class_instance()]
+                .some(id => id && this._fileManagers.has(id.toLowerCase().replace(/\.desktop$/, '')));
+        }
+        if (focused === this._fileManagerFocused)
+            return;
+        this._fileManagerFocused = focused;
+        this._callApp('FileManagerFocused', new GLib.Variant('(b)', [focused]));
+    }
+
+    TargetAppAsync([token], invocation) {
+        let ids = '';
+        if (this._isFeatherClip(invocation) && this._target && token === this._token &&
+            this._target.sender === invocation.get_sender()) {
+            const window = this._target.window;
+            const app = Shell.WindowTracker.get_default().get_window_app(window);
+            ids = [app?.get_id(), window.get_wm_class(), window.get_wm_class_instance()]
+                .filter(id => id).join('\n');
+        }
+        invocation.return_value(new GLib.Variant('(s)', [ids]));
     }
 
     PasteAsync([token], invocation) {

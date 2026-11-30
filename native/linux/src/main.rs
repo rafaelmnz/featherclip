@@ -258,6 +258,10 @@ impl Platform for Linux {
             move || {
                 let _ = open_history.upgrade_in_event_loop(|ui| ui.invoke_show_history());
             },
+            {
+                let clipboard = self.clipboard.clone();
+                move |focused| clipboard.file_manager_focused(focused)
+            },
         ) else {
             return false;
         };
@@ -308,7 +312,7 @@ impl Platform for Linux {
         });
     }
 
-    fn choose_path(folder: bool) -> history::Result<Option<PathBuf>> {
+    fn choose_path(folder: bool) -> history::Result<Vec<PathBuf>> {
         clipboard::choose_path(folder)
     }
 

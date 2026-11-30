@@ -20,7 +20,7 @@ FeatherClip keeps a searchable clipboard history (text, links, HTML, images, fil
 
 | Path | What |
 |---|---|
-| `native/core/src/peer_transport.rs` | Noise handshakes: `Noise_IK_25519_ChaChaPoly_BLAKE2s` for sync, `Noise_XXpsk0_…` for pairing, with SPAKE2 turning the 6-character code into the PSK. Record limits; 10 s handshake and 120 s transfer budgets. |
+| `native/core/src/peer_transport.rs` | Noise handshakes: `Noise_IK_25519_ChaChaPoly_BLAKE2s` for sync, `Noise_XXpsk0_…` for pairing, with SPAKE2 turning the 8-character code into the PSK. Record limits; 10 s handshake and 120 s transfer budgets. |
 | `native/core/src/devices.rs` | Device hub: listener and admission control, worker pool, pairing window and code attempts, hello exchange (addresses and iroh id), address learning, beacon, reachability, internet fallback (`via_relay`, `connect_any`). |
 | `native/core/src/relay.rs` | iroh endpoint (`presets::N0`). It accepts only allowed iroh ids and bridges each QUIC stream to the local TCP sync listener. |
 | `native/core/src/beacon.rs` | Private beacon: 16-byte nonce plus 8 slots × 12-byte tags. Only paired devices can recognise it. |
@@ -82,12 +82,37 @@ There is no git history in this bundle (the changes are not committed, by the ow
 
 ## 4. Changes
 
-### Unreleased: macOS port, steps 5 and 6 (OCR, files, sound, app bundle, drag-out)
+### 0.8.0: new pairing and fixes from the owner's list
+
+Pairing is not compatible with 0.7.x: a 0.7.x device cannot pair with 0.8 (its QR link says `v=3`; 0.8 says so and asks to update). Devices already paired keep syncing; the sync protocol is unchanged.
+
+| Change | Where | Verified |
+|---|---|---|
+| Pairing shows an 8-character Crockford code (40 bits, `ABCD-1234`) and a QR link `featherclip:pair?v=4&c=CODE&a=…&p=…`, both valid 30 s (`CODE_LIFETIME`); after that a refresh button on the QR code asks for a new code (`Request::NewCode`), which also stops the old one | `core/src/devices.rs` (`Hub::new_code`, `pair_link`, `parse_pair_link`, `canonical_code`, `typed_code`), `desktop/ui/featherclip.slint` (Pairing screen), Android `ui/Pairing.kt` | core tests; headless renders; emulator |
+| Joining by code: the joining device asks the local network who shows a code (UDP on the beacon port: `FCP?` + 4 bytes of BLAKE3 over the first 3 characters; the showing device answers `FCP!` + the same hash + its port) and tries every answer; if none answers and Sync over the internet is on, it dials an iroh endpoint whose key is derived from the code (`relay::pairing_secret`, ALPN `featherclip/pair/4`) | `devices.rs` (`join`, `discover`, `discovery_query`, `discovery_reply`), `relay.rs` (`start_pairing`, `dial_pairing`) | `finds_the_device_showing_a_code_on_the_network`; real join from a Mac node to the Android emulator over the internet |
+| After SPAKE2 + Noise XXpsk0 succeed, the showing device asks "Allow <name> to connect?" (`Event::AskAllow`) and waits up to 60 s (`ALLOW_WAIT`); only on Allow does it register the device and reply. The joining device waits for that reply (`Channel::wait_for_data`) | `devices.rs` (`welcome`, `finish_join`), `peer_transport.rs` | test answers after 4 s; real test answered after 35 s |
+| No more typing an IP address (owner, 2026-11-30): the Join screens take only the code. `Request::JoinAddress` stays in the core for tests and `examples/node.rs` (`joinat`) | `desktop/src/app.rs join_device`, Android `ui/Pairing.kt` | core tests (`JoinAddress`) |
+| Pairing endpoint closes 5 s after pairing ends, so the last reply over the internet arrives; the reply is sent before pairing closes | `Hub::close_pairing`, `welcome` | found in the real test (the joiner failed before this) |
+| Holding Delete/Backspace removes clip after clip, skipping pinned ones | `featherclip.slint` (`handle-navigation`, `unpinned-from`), `app.rs` | `holding_delete_removes_clip_after_clip_but_not_pinned_ones` |
+| Emoji and symbol names on hover (0.4 s) | `featherclip.slint` (`Characters`), `characters.rs display_name` | `hover_shows_the_character_name`, render |
+| Add file takes several files (one clip each) | `desktop/src/app.rs add_picked`, `macos/src/files.rs`, `linux/src/clipboard.rs`, Android `Main.kt` | builds; Linux portal and zenity paths |
+| Linux: dropping an image into a file manager offers only the file (no image/png), so Nautilus keeps "Screenshot <date> <time>.png" instead of "Pasted image.png". Needs the new extension method `TargetApp` (loads after re-login) | `linux/gnome-extension/extension.js`, `linux/src/gnome.rs` (`is_file_manager`), `drag.rs`, `clipboard.rs` | `file_manager_tests`; cause read from Nautilus `paste_files` |
+| Linux, Ctrl+V in Files: while FeatherClip owns a copied image, the GNOME extension reports (a direct call to FeatherClip, not a broadcast) whether a file manager is in front (`WatchFocus`, `FileManagerFocused`); FeatherClip then re-offers the image as the named file only, and with PNG again when focus leaves. Re-offers are not recorded again. File-manager list shared in `gnome-extension/file-managers.txt`; extension version 11 | `linux/src/clipboard.rs` (`ImageOffers`), `drag.rs`, `gnome.rs watch_focus`, `desktop.rs` (`file_manager_focused`), `extension.js` | Linux clippy and tests; needs a re-login on the laptop to try |
+| Android: the history slides right with the menu (owner's choice) | Android `Main.kt CoverLayout` | emulator |
+
+Security notes on the new pairing:
+
+- The network search reveals 15 bits of the code (hash of 3 characters) to the local network for 30 s. An attacker who hears it still faces 25 bits online, 20 attempts before pairing closes, and the person's Allow.
+- The internet endpoint key is derived from the code. Its id is only findable by someone who already knows (or brute-forces offline) the code; 2^40 derivations do not fit in 30 s, and reaching the endpoint still needs SPAKE2 and the Allow.
+- The code never crosses the network in the clear: SPAKE2 is unchanged.
+
+### 0.8.0: macOS port, steps 5 and 6 (OCR, files, sound, app bundle, drag-out)
 
 Step 4 needed no code: the owner confirmed that pairing and sync between the Mac and the other devices work.
 
 | Change | Where | Verified |
 |---|---|---|
+| History window keyboard zones (START-HERE §4 item 2): the 500 ms `edit-arrows` timer is gone. Search zone (`in-search`, entered by typing, a click on the field, Up or Shift+Tab): Left/Right are the field's own, Up/Home/End move the caret on every platform (Shift selects). Clips zone (Down or Tab, or a click on a clip): Left/Right move between clips (Ctrl/Shift keep their marking meaning), Home/End jump to the first and last (End loads more), Up returns to the search with the caret at the end. Return pastes and Escape keeps its layered order. | `desktop/ui/featherclip.slint` (`handle-navigation`, `enter-search`), `desktop/src/keyboard_tests.rs` | Headless test through the real UI with key events (Mac and Linux); clippy |
 | OCR with Apple Vision (`VNRecognizeTextRequest`, accurate level, language correction), offline; the shared languages map to Vision names (eng en-US, por pt-BR, spa es-ES, fra fr-FR, rus ru-RU, chi_sim zh-Hans), all available, so no download buttons show. | `macos/src/ocr.rs` | A copied screenshot was recognized automatically |
 | + › Add file and Settings › Files › folder: `NSOpenPanel` run on the main queue (`dispatch2`) from the worker thread. | `macos/src/files.rs` | |
 | Sync chime with `afplay`. macOS gives apps no Do Not Disturb status, so the sound plays whenever the setting is on. | `macos/src/files.rs` | |
@@ -104,7 +129,7 @@ Step 4 needed no code: the owner confirmed that pairing and sync between the Mac
 | App icon on macOS 26 framed in a gray square, sidebar logo soft (owner's report): new Icon Composer file `native/macos/FeatherClip.icon` (automatic blue gradient fill plus the white glyph from `desktop/ui/icons/brand.svg`; `assets/icon` untouched) compiled by `build-macos.sh` with Xcode's `actool` into `Assets.car` and `FeatherClip.icns`, `CFBundleIconName` added; without Xcode the prebuilt .icns is used. The sidebar logo is drawn by Slint (gradient squircle plus the glyph) instead of the detailed icon at 28 px (shared with Linux). | `native/macos/FeatherClip.icon`, `tools/build-macos.sh`, `desktop/ui/featherclip.slint` | `NSWorkspace` icon for the installed app shows the full icon; sidebar snapshot. Linux checks not rerun after this change |
 | Menu-bar app: regular activation policy (Dock icon, app menu) while the main window shows, accessory when it hides. | `macos/src/appkit.rs` `follow_main_window` | |
 
-### Unreleased: macOS port, step 3 (clipboard, paste, shortcuts, menu bar, login)
+### 0.8.0: macOS port, step 3 (clipboard, paste, shortcuts, menu bar, login)
 
 | Change | Where | Verified |
 |---|---|---|
@@ -120,7 +145,7 @@ Step 4 needed no code: the owner confirmed that pairing and sync between the Mac
 | Menu bar icon: own `NSStatusItem` with the top-bar icon as an 18 pt template image and the menu Open FeatherClip, Clipboard History, Quit FeatherClip. Slint's `SystemTrayIcon` on macOS draws the image untinted (white on a light menu bar) and shows its title as text, so it stays hidden here (`native_tray`). | `macos/src/status.rs` | |
 | Launch at login with `SMAppService.mainAppService`. | `macos/src/login.rs` | |
 
-### Unreleased: macOS port, step 2 (both windows open)
+### 0.8.0: macOS port, step 2 (both windows open)
 
 A new `native/macos` crate (`featherclip-macos`) runs the shared desktop app on macOS. Only the windows work so far; clipboard, paste, shortcut, menu bar, launch at login, file chooser, OCR and chime report "Not available on macOS yet" until steps 3 to 5.
 
@@ -137,7 +162,7 @@ A new `native/macos` crate (`featherclip-macos`) runs the shared desktop app on 
 
 Visual check: layout, colours, icons, spacing and sizes match the references in light and dark. Differences come from the data (empty history, no paired devices, shortcut "Not set", launch at login off) and from the font: the references were rendered on the Mac without Liberation Sans, so a few lines wrap differently. Not yet checked on screen: the traffic lights over the sidebar and the history window's rounded top corners (needs Screen Recording).
 
-### Unreleased: macOS port, step 1 (shared desktop crate)
+### 0.8.0: macOS port, step 1 (shared desktop crate)
 
 No behaviour change. The platform-neutral half of the Linux app moved into a new crate so the macOS app can reuse it instead of copying `main.rs` (`MACOS.md` §2, step 1).
 

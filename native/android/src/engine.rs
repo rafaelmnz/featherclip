@@ -105,11 +105,17 @@ fn forward(event: Event) {
             "type": "paired",
             "peers": peers.iter().map(|peer| peer_json(peer, None)).collect::<Vec<_>>(),
         }),
-        Event::PairingLink(link) => json!({"type": "pairingLink", "link": link}),
+        Event::PairingCode { code, link } => json!({
+            "type": "pairingCode",
+            "code": code,
+            "display": devices::display_code(&code),
+            "link": link,
+            "seconds": devices::CODE_LIFETIME.as_secs(),
+        }),
         Event::PairingClosed => json!({"type": "pairingClosed"}),
-        Event::ShowCode(code) => json!({"type": "showCode", "code": code}),
+        Event::AskAllow(name) => json!({"type": "askAllow", "name": name}),
         Event::PairedWith(name) => json!({"type": "pairedWith", "name": name}),
-        Event::EnterCode => json!({"type": "enterCode"}),
+        Event::AwaitingApproval => json!({"type": "awaitingApproval"}),
         Event::PairResult(result) => match result {
             Ok(device) => json!({"type": "pairResult", "ok": true, "name": device.name}),
             Err(error) => json!({"type": "pairResult", "ok": false, "error": error}),
@@ -404,7 +410,11 @@ fn dispatch(request: &Value) -> Result<Value> {
             return Ok(json!({"ok": true}));
         }
         "parseLink" => {
-            return Ok(json!({"ok": devices::parse_pair_link(text(request, "text")?).is_some()}));
+            let link = text(request, "text")?;
+            return Ok(json!({
+                "ok": devices::parse_pair_link(link).is_some(),
+                "old": devices::is_old_pair_link(link),
+            }));
         }
         "qr" => return qr(text(request, "text")?),
         "about" => return Ok(json!({"description": featherclip_core::about::DESCRIPTION})),
@@ -546,10 +556,16 @@ fn dispatch(request: &Value) -> Result<Value> {
                 request_devices(engine, Request::Join(text(request, "target")?.to_owned()))?;
                 json!({"ok": true})
             }
-            "submitCode" => {
-                request_devices(engine, Request::Code(text(request, "code")?.to_owned()))?;
+            "newCode" => {
+                request_devices(engine, Request::NewCode)?;
                 json!({"ok": true})
             }
+            "allow" => {
+                let allow = request.get("allow").and_then(|value| value.as_bool()).unwrap_or(false);
+                request_devices(engine, Request::Allow(allow))?;
+                json!({"ok": true})
+            }
+            "typedCode" => json!({"ok": true, "code": devices::typed_code(text(request, "text")?)}),
             "cancelJoin" => {
                 request_devices(engine, Request::CancelJoin)?;
                 json!({"ok": true})

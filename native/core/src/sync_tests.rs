@@ -88,10 +88,11 @@ impl Node {
                 self.port,
                 options.clone(),
                 move |event| match event {
-                    Event::ShowCode(Some(code)) => {
+                    Event::PairingCode { code, .. } => {
                         let _ = code_tx.send(code);
+                        let _ = link_tx.send(());
                     }
-                    Event::PairingLink(_) => {
+                    Event::AskAllow(Some(_)) => {
                         let _ = link_tx.send(());
                     }
                     Event::PairResult(result) => {
@@ -203,13 +204,15 @@ impl Node {
 
 fn pair(a: &Node, b: &Node) {
     b.devices().request(Request::OpenPairing).unwrap();
-    // Pairing is open on B once it shows its link.
+    // Pairing is open on B once it shows its code.
+    let code = b.codes.recv_timeout(Duration::from_secs(5)).unwrap();
     b.links.recv_timeout(Duration::from_secs(5)).unwrap();
     a.devices()
-        .request(Request::Join(format!("127.0.0.1:{}", b.port)))
+        .request(Request::JoinAddress { address: format!("127.0.0.1:{}", b.port), code })
         .unwrap();
-    let code = b.codes.recv_timeout(Duration::from_secs(5)).unwrap();
-    a.devices().request(Request::Code(code)).unwrap();
+    // B asks the person to allow A.
+    b.links.recv_timeout(Duration::from_secs(10)).unwrap();
+    b.devices().request(Request::Allow(true)).unwrap();
     let paired = a.pairs.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(paired.unwrap(), b.name);
 }

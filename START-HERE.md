@@ -63,16 +63,17 @@ cd android && ./gradlew assembleDebug   # without the keystore (run build-androi
 - **Loupe's AppArmor profile denies `/run/user/**`**, so desktop "Open image" copies live in `~/.cache/featherclip/open`.
 - **Android share URIs** are readable only through the grant given to `ShareActivity`; keep the activity alive until the read finishes (it does, via `lifecycleScope`).
 - `adb shell am start --grant-read-uri-permission` cannot grant MediaStore URIs; test shares from a real app (Gallery) instead.
-- The pairing test relies on `cfg(test)` values (3 failures, 50 ms pause); the app uses 20 and 2 s.
+- The pairing test relies on `cfg(test)` values (3 failures, 50 ms pause, no internet); the app uses 20 and 2 s.
+- Pairing waits for a person: every read on a `Channel` has a 3 s limit, so anything that waits for an answer must use `Channel::wait_for_data`. Test the internet path for real (Mac node ↔ Android emulator: `core/examples/node.rs`, `join <code>`), because tests stay offline.
 
 ## 4. Open work
 
-Status after two external reviews (their findings are merged; see `REVIEW.md` "0.7.2"). Suggested order: the macOS app (`MACOS.md`), then 2, 3, and 5 and 4 once the owner decides.
+Status after two external reviews (their findings are merged; see `REVIEW.md` "0.7.2"). Suggested order: 3, then 5 and 4 once the owner decides. 0.8.0 also replaced pairing (8-character code, network search, internet fallback, Allow step): see `REVIEW.md` "0.8.0".
 
 | # | Item | Status | Entry points | Notes |
 |---|---|---|---|---|
 | 1 | Observe clipboard natively on Wayland | **Blocked on GNOME** | `native/linux/src/clipboard.rs` (`ClipboardService::start`, `PollSchedule`) | Needs `ext-data-control-v1` / `wlr-data-control`; GNOME lacks both. Could help on KDE only; keep the XFixes path and the backing-off poll as fallback. |
-| 2 | Keyboard navigation that respects focus in the history window | Feasible | `native/desktop/ui/featherclip.slint` (`key-pressed` handlers), `desktop/src/app.rs` paste/dock callbacks | Arrows/Shift+arrows must keep editing the search text; Up/Down/Tab move between field and results; Enter pastes once; Escape closes. Design it yourself (don't copy CrossPaste). |
+| 2 | Keyboard navigation that respects focus in the history window | **Done** | `native/desktop/ui/featherclip.slint` (`handle-navigation`), `desktop/src/keyboard_tests.rs` | Search and clips are two keyboard zones (Up/Shift+Tab and Down/Tab switch); see `REVIEW.md` §4. |
 | 3 | Load sync payloads only when the peer asks for them | Feasible | `native/core/src/sync.rs` (`outgoing`, `push`), `sync_tests.rs` | Send the header first; read body/image BLOB only after a "full" reply. Must stay compatible with 0.7.x peers and handle edits/deletes between header and fetch. |
 | 4 | Encrypt local history and device identity | Needs owner decisions | `history.rs Store::open`, `devices.rs State::open`, `storage.rs`, `engine.rs` | Keyring (Linux) / Keystore (Android); FTS5, WAL/SHM, migration, recovery and background sync while locked. Ask the owner about recovery before building. |
 | 5 | First-run privacy choices (link previews, internet relay) | Needs owner decisions | `devices.rs Options::from_store`, `INTERNET_PREFERENCE`, `link_preview.rs`, Linux `previews.rs`, Android `History.kt rememberPreview` | Keep explicit saved preferences on upgrade. Related: S1, the stable iroh endpoint id. |

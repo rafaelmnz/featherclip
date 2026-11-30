@@ -1,5 +1,9 @@
 package app.featherclip.ui
 
+import androidx.compose.foundation.layout.offset
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -94,14 +98,42 @@ fun FeatherRoot(state: AppState) {
     state.openFile = { item -> openFile(context, state, item) }
 }
 
-/** Launcher for +: one picker for photos and files, sorted by type once chosen. */
+/** Launcher for +: one picker for photos and files (several at once), each sorted by type. */
 @Composable
 private fun rememberAdder(state: AppState): () -> Unit {
     val context = LocalContext.current
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let {
-            if (context.contentResolver.getType(it)?.startsWith("image/") == true) addPhoto(context, state, it)
-            else addFile(context, state, it)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        when {
+            uris.isEmpty() -> {}
+            uris.size == 1 -> {
+                val uri = uris.first()
+                if (context.contentResolver.getType(uri)?.startsWith("image/") == true) addPhoto(context, state, uri)
+                else addFile(context, state, uri)
+            }
+            // Several at once: one message for the whole batch, one clip per file.
+            else -> state.io {
+                withContext(Dispatchers.Main) { state.message("Adding ${uris.size} files…") }
+                var added = 0
+                var already = 0
+                var failed = 0
+                for (uri in uris) {
+                    try {
+                        val image = context.contentResolver.getType(uri)?.startsWith("image/") == true
+                        val new = if (image) app.featherclip.Images.add(context, uri, "addImage") else storeFile(context, state, uri)
+                        if (new) added++ else already++
+                    } catch (failure: Exception) {
+                        failed++
+                    }
+                }
+                state.refresh()
+                val parts = listOfNotNull(
+                    added.takeIf { it > 0 }?.let { if (it == 1) "Added 1 file" else "Added $it files" },
+                    already.takeIf { it > 0 }?.let { "$it already in your history" },
+                    failed.takeIf { it > 0 }?.let { "$it could not be added" },
+                )
+                val summary = parts.joinToString("; ").replaceFirstChar { it.uppercase() }
+                withContext(Dispatchers.Main) { state.message(summary) }
+            }
         }
     }
     return remember { { picker.launch(arrayOf("*/*")) } }
@@ -114,6 +146,19 @@ private fun addPhoto(context: Context, state: AppState, uri: Uri) = state.io {
 }
 
 private fun addFile(context: Context, state: AppState, uri: Uri) = state.io {
+    withContext(Dispatchers.Main) { state.message("Adding ${displayName(context, uri)}…") }
+    val added = storeFile(context, state, uri)
+    state.refresh()
+    withContext(Dispatchers.Main) { state.message(if (added) "File added and syncing" else "This file is already in the history") }
+}
+
+private fun displayName(context: Context, uri: Uri): String =
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0) else null
+    } ?: "file"
+
+/** Copies one picked file into FeatherClip; false when it is already in the history. */
+private fun storeFile(context: Context, state: AppState, uri: Uri): Boolean {
     val resolver = context.contentResolver
     var name = "file"
     var size = -1L
@@ -127,16 +172,13 @@ private fun addFile(context: Context, state: AppState, uri: Uri) = state.io {
     if (size > limitMb * 1024 * 1024) {
         error("Files larger than $limitMb MB are not added. Change the limit in Settings › Files.")
     }
-    withContext(Dispatchers.Main) { state.message("Adding $name…") }
     // The core copies the file into the save folder; this temporary copy is removed afterwards.
     val staging = File(context.cacheDir, "adding").apply { mkdirs() }
     val temporary = File(staging, "pending-${System.nanoTime()}")
     try {
         resolver.openInputStream(uri)?.use { input -> temporary.outputStream().use { Images.copyLimited(input, it, limitMb * 1024 * 1024) } }
             ?: error("Could not read the file")
-        val added = Native.obj("addFile", "path" to temporary.absolutePath, "name" to name).optBoolean("added")
-        state.refresh()
-        withContext(Dispatchers.Main) { state.message(if (added) "File added and syncing" else "This file is already in the history") }
+        return Native.obj("addFile", "path" to temporary.absolutePath, "name" to name).optBoolean("added")
     } finally {
         temporary.delete()
     }
@@ -218,7 +260,16 @@ private fun CoverLayout(state: AppState, add: () -> Unit) {
             }
         },
     ) {
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        // The history moves right with the menu (a push), as far as the menu is open.
+        val drawerWidth = with(LocalDensity.current) { 300.dp.toPx() }
+        Box(
+            Modifier.fillMaxSize()
+                .offset {
+                    val offset = drawer.currentOffset
+                    IntOffset(if (offset.isNaN()) 0 else (drawerWidth + offset).coerceIn(0f, drawerWidth).roundToInt(), 0)
+                }
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+        ) {
             if (state.screen == Screen.History) {
                 CoverHistory(state, add) { scope.launch { drawer.open() } }
             } else {

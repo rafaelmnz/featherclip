@@ -11,6 +11,7 @@ use std::{
     process::Command,
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
     },
     thread,
@@ -41,6 +42,85 @@ enum Action {
     },
     SetPasteAccess(bool),
     StartPolling,
+    /// GNOME Shell integration: a file manager came to the front (or left it).
+    FileManagerFocused(bool),
+}
+
+/// An image FeatherClip put on the clipboard as a named file (plus PNG data, except while
+/// a file manager is in front: GNOME Files saves offered PNG data as "Pasted image.png").
+struct ImageOffer {
+    png: Vec<u8>,
+    name: String,
+    with_png: bool,
+    /// Set while this offer owns the clipboard.
+    live: Arc<AtomicBool>,
+    /// Re-offered for a focus change: the same image, not a new copy to record.
+    repeat: bool,
+}
+
+#[derive(Default)]
+struct ImageOffers {
+    current: Option<ImageOffer>,
+    file_manager_focused: bool,
+    bus: Option<crate::bus::Connection>,
+    watching: bool,
+}
+
+impl ImageOffers {
+    fn offer(&mut self, png: Vec<u8>, name: String, with_png: bool, repeat: bool) -> crate::history::Result<()> {
+        let live = crate::drag::offer_image_with_file(png.clone(), &name, with_png)?;
+        self.current = Some(ImageOffer { png, name, with_png, live, repeat });
+        self.watch(true);
+        Ok(())
+    }
+
+    /// A copied image: file plus PNG, or the file only while a file manager is in front.
+    fn copy(&mut self, png: Vec<u8>, name: String) -> crate::history::Result<()> {
+        let with_png = !self.file_manager_focused;
+        self.offer(png, name, with_png, false)
+    }
+
+    fn is_live(&self) -> bool {
+        self.current.as_ref().is_some_and(|offer| offer.live.load(Ordering::SeqCst))
+    }
+
+    /// Whether the clipboard holds our re-offer of an image already in the history.
+    fn owns_repeat(&self) -> bool {
+        self.is_live() && self.current.as_ref().is_some_and(|offer| offer.repeat)
+    }
+
+    fn focus_changed(&mut self, file_manager: bool) {
+        self.file_manager_focused = file_manager;
+        if !self.is_live() {
+            self.current = None;
+            self.watch(false);
+            return;
+        }
+        let Some(offer) = self.current.take() else { return };
+        if offer.with_png != file_manager {
+            self.current = Some(offer);
+            return;
+        }
+        let ImageOffer { png, name, .. } = offer;
+        if self.offer(png, name, !file_manager, true).is_err() {
+            self.current = None;
+        }
+    }
+
+    fn watch(&mut self, enable: bool) {
+        if self.watching == enable {
+            return;
+        }
+        if self.bus.is_none() {
+            self.bus = crate::bus::session(Some(Duration::from_millis(700))).ok();
+        }
+        let Some(bus) = &self.bus else { return };
+        // An older integration cannot report focus; then nothing changes.
+        self.watching = crate::gnome::watch_focus(bus, enable) && enable;
+        if !enable {
+            self.file_manager_focused = false;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -90,6 +170,7 @@ impl ClipboardService {
             let x11 = X11Selection::connect();
             let mut paste_input = crate::paste_input::PasteInput::default();
             let mut schedule = PollSchedule::new(has_observer);
+            let mut images = ImageOffers::default();
             loop {
                 let next = if use_polling {
                     receiver.recv_timeout(schedule.interval())
@@ -110,6 +191,9 @@ impl ClipboardService {
                         use_polling = true;
                         schedule = PollSchedule::new(false);
                     }
+                    // Our own re-offer of an image that is already in the history.
+                    Action::Capture if images.owns_repeat() => {}
+                    Action::FileManagerFocused(focused) => images.focus_changed(focused),
                     Action::Capture => {
                         let captured = read_clipboard(
                             &mut clipboard,
@@ -131,6 +215,22 @@ impl ClipboardService {
                             Ok(()) => emit(EventMessage::Cut(id, fingerprint)),
                             Err(error) => emit(EventMessage::Status(error.to_string())),
                         }
+                    }
+                    Action::Copy(clip) if clip.kind == Kind::Image && clip.image.is_some() => {
+                        // The image also as a named file, for file managers.
+                        let name = clip.image_file_name(crate::history::now_seconds());
+                        let png = clip.image.clone().unwrap_or_default();
+                        let message = images
+                            .copy(png, name)
+                            .or_else(|_| set_clipboard(&mut clipboard, clip, false).map(|_| ()))
+                            .map(|()| {
+                                if capture.quiet {
+                                    capture = CaptureState::default();
+                                }
+                                "Copied to clipboard".to_owned()
+                            })
+                            .unwrap_or_else(|error| error.to_string());
+                        emit(EventMessage::Status(message));
                     }
                     Action::Copy(clip) => {
                         let message = set_clipboard(&mut clipboard, clip, false)
@@ -158,7 +258,11 @@ impl ClipboardService {
                             // Pasted or dropped images also carry their file name (file managers).
                             let name = clip.image_file_name(crate::history::now_seconds());
                             let png = clip.image.clone().unwrap_or_default();
-                            crate::drag::offer_image_with_file(png, &name)
+                            // A file manager gets the named file only: offered image data makes
+                            // Files save it as "Pasted image.png" instead.
+                            let file_only = matches!(&target, Some(PasteTarget::Gnome(window)) if window.is_file_manager());
+                            images
+                                .offer(png, name, !file_only, false)
                                 .or_else(|_| set_clipboard(&mut clipboard, clip, false).map(|_| ()))
                         } else if record {
                             set_clipboard(&mut clipboard, clip, false).map(|_| {
@@ -233,6 +337,11 @@ impl ClipboardService {
             target,
             record,
         })
+    }
+
+    /// From the GNOME Shell integration while an image we copied is on the clipboard.
+    pub fn file_manager_focused(&self, focused: bool) {
+        let _ = self.send(Action::FileManagerFocused(focused));
     }
 
     pub fn set_wayland_paste_access(&self, enabled: bool) -> Result<(), &'static str> {
@@ -523,51 +632,57 @@ fn set_clipboard(
     Ok(digest)
 }
 
-/// + › Add file (or Settings › Files › folder when `folder` is set): portal chooser, zenity fallback.
-pub fn choose_path(folder: bool) -> crate::history::Result<Option<PathBuf>> {
+/// Add file, several at once (or the synced-files folder in Settings when `folder` is
+/// set): portal chooser, zenity fallback.
+pub fn choose_path(folder: bool) -> crate::history::Result<Vec<PathBuf>> {
     use ashpd::desktop::{ResponseError, file_chooser::SelectedFiles};
-    let title = if folder { "Folder for synced files" } else { "Add file to FeatherClip" };
+    let title = if folder { "Folder for synced files" } else { "Add files to FeatherClip" };
     let selection = futures_lite::future::block_on(async {
         SelectedFiles::open_file()
             .title(title)
-            .accept_label(if folder { "Use folder" } else { "Add file" })
+            .accept_label(if folder { "Use folder" } else { "Add" })
             .directory(folder)
+            .multiple(!folder)
             .send()
             .await?
             .response()
     });
     match selection {
         Ok(selection) => {
-            let Some(uri) = selection.uris().first() else {
-                return Ok(None);
-            };
-            Ok(Some(
-                url::Url::parse(uri.as_str())?
-                    .to_file_path()
-                    .map_err(|_| "Select a file stored on this device")?,
-            ))
+            selection
+                .uris()
+                .iter()
+                .map(|uri| {
+                    url::Url::parse(uri.as_str())?
+                        .to_file_path()
+                        .map_err(|_| "Select files stored on this device".into())
+                })
+                .collect()
         }
-        Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(None),
+        Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(Vec::new()),
         Err(portal_error) => {
             let mut command = Command::new("zenity");
             command.args(["--file-selection", &format!("--title={title}")]);
             if folder {
                 command.arg("--directory");
+            } else {
+                command.args(["--multiple", "--separator=\n"]);
             }
             let selection = command
                 .output()
                 .map_err(|_| format!("Could not open a file picker: {portal_error}"))?;
             if selection.status.code() == Some(1) {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             if !selection.status.success() {
                 return Err("Could not open a file picker".into());
             }
-            let mut bytes = selection.stdout;
-            if bytes.last() == Some(&b'\n') {
-                bytes.pop();
-            }
-            Ok(Some(PathBuf::from(std::ffi::OsString::from_vec(bytes))))
+            Ok(selection
+                .stdout
+                .split(|&byte| byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| PathBuf::from(std::ffi::OsString::from_vec(line.to_vec())))
+                .collect())
         }
     }
 }

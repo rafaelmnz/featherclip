@@ -558,9 +558,10 @@ export component FeatherClip inherits Window {
     in property <bool> pairing;
     in property <string> device-notice;
     in property <image> pairing-qr;
-    in property <string> pairing-addresses;
-    // One-time code shown after a device scanned the QR code (empty: show the QR code).
+    // The pairing code shown on this device, one character per item (8 items).
     in property <[string]> shown-code;
+    // A device entered the code: "Allow <name> to connect?" (empty: no question).
+    in-out property <string> allow-name;
     in-out property <int> code-seconds;
     in property <[StatsRow]> storage-stats;
     in-out property <bool> pinned-stats;
@@ -578,12 +579,11 @@ export component FeatherClip inherits Window {
         triggered => { root.code-seconds -= 1; }
     }
     in property <string> code-notice;
-    in property <string> device-address;
-    in-out property <string> manual-address;
-    in-out property <string> manual-port;
-    in property <bool> pairing-step;
-    callback confirm-device-address(string, string);
-    callback step-manual-port(int);
+    // Join a device: the code typed so far (cleaned by `code-typed`) and its characters.
+    in-out property <string> join-code;
+    in property <[string]> join-code-chars;
+    callback code-typed(string);
+    callback join-device(string);
     in property <string> sync-port;
     in property <[OcrLanguageRow]> ocr-languages;
     in property <[OcrLanguageRow]> active-ocr-languages;
@@ -611,7 +611,6 @@ export component FeatherClip inherits Window {
     callback system-theme-changed(bool);
     callback drain-clipboard;
     callback drain-devices;
-    callback submit-code(string);
     callback forget-device(string);
     callback show-main;
 
@@ -706,34 +705,61 @@ export component FeatherClip inherits Window {
                                     }
                                 }
                                 Text {
-                                    text: root.shown-code.length == 0 ? "Scan with your phone" : "Enter this code on the other device";
+                                    text: "Pair a device";
                                     color: Palette.text; font-size: 21px; font-weight: 700; horizontal-alignment: center;
                                 }
                                 Text {
-                                    text: root.shown-code.length == 0
-                                        ? "In FeatherClip on your phone, open Pairing › Join a device and scan this QR code."
-                                        : "It works once and expires in " + root.code-seconds + " seconds.";
+                                    text: "On the other device, choose Join a device and type this code. A phone can scan the QR code instead.";
                                     color: Palette.muted; font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
                                 }
-                                if root.shown-code.length == 0 : HorizontalLayout {
+                                HorizontalLayout {
                                     alignment: center;
                                     Rectangle {
                                         width: 248px; height: 248px; border-radius: 22px; background: white;
                                         border-width: 1px; border-color: Palette.outline-subtle;
-                                        Image { x: 14px; y: 14px; width: 220px; height: 220px; source: root.pairing-qr; }
+                                        Image {
+                                            x: 14px; y: 14px; width: 220px; height: 220px; source: root.pairing-qr;
+                                            opacity: root.code-seconds > 0 ? 1 : 0.12;
+                                            animate opacity { duration: 200ms; easing: ease-out; }
+                                        }
+                                        // Expired: a refresh button in the middle shows a new code and QR code.
+                                        if root.code-seconds <= 0 && root.shown-code.length > 0 : Rectangle {
+                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            width: 72px; height: 72px; border-radius: 36px;
+                                            background: refresh-tap.has-hover ? Palette.g-blue-fg : Palette.g-blue;
+                                            drop-shadow-color: #00000033; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+                                            animate background { duration: 120ms; easing: ease-out; }
+                                            accessible-role: button; accessible-label: "New code";
+                                            accessible-action-default => { root.command("new-code"); }
+                                            Icon { name: "sync"; tint: white; width: 30px; height: 30px; x: 21px; y: 21px; }
+                                            refresh-tap := TouchArea { mouse-cursor: pointer; clicked => { root.command("new-code"); } }
+                                        }
                                     }
                                 }
                                 if root.shown-code.length > 0 : HorizontalLayout {
-                                    alignment: center; spacing: 8px;
-                                    for character[index] in root.shown-code : Rectangle {
-                                        width: 46px; height: 60px; border-radius: 14px;
-                                        background: index < 3 ? Palette.g-blue-bg : Palette.g-green-bg;
-                                        Text {
-                                            text: character; font-size: 30px; font-weight: 800;
-                                            color: index < 3 ? Palette.g-blue-fg : Palette.g-green-fg;
-                                            horizontal-alignment: center; vertical-alignment: center;
+                                    alignment: center; spacing: 6px;
+                                    for character[index] in root.shown-code : HorizontalLayout {
+                                        spacing: 6px;
+                                        if index == 4 : Text {
+                                            text: "–"; font-size: 26px; color: Palette.muted; vertical-alignment: center;
+                                        }
+                                        Rectangle {
+                                            width: 38px; height: 52px; border-radius: 12px;
+                                            background: index < 4 ? Palette.g-blue-bg : Palette.g-green-bg;
+                                            opacity: root.code-seconds > 0 ? 1 : 0.4;
+                                            Text {
+                                                text: character; font-size: 26px; font-weight: 800;
+                                                color: index < 4 ? Palette.g-blue-fg : Palette.g-green-fg;
+                                                horizontal-alignment: center; vertical-alignment: center;
+                                            }
                                         }
                                     }
+                                }
+                                if root.shown-code.length > 0 : Text {
+                                    text: root.code-seconds > 0
+                                        ? "Valid for " + root.code-seconds + " more seconds."
+                                        : "This code expired. Press the button on the QR code for a new one.";
+                                    color: Palette.muted; font-size: 12.5px; horizontal-alignment: center; wrap: word-wrap;
                                 }
                                 HorizontalLayout {
                                     alignment: center;
@@ -744,14 +770,10 @@ export component FeatherClip inherits Window {
                                         enc-label := Text { x: 28px; height: parent.height; text: "End-to-end encrypted"; color: Palette.g-green-fg; font-size: 12px; font-weight: 700; vertical-alignment: center; }
                                     }
                                 }
-                                if root.shown-code.length == 0 && root.pairing-addresses != "" : Text {
-                                    text: "On a computer, choose Join a device and enter " + root.pairing-addresses;
-                                    color: Palette.muted; font-size: 12.5px; horizontal-alignment: center; wrap: word-wrap;
-                                }
                                 if root.code-notice != "" : Text { text: root.code-notice; color: Palette.muted; wrap: word-wrap; horizontal-alignment: center; }
                                 if root.code-notice != "" : HorizontalLayout {
                                     alignment: center;
-                                    PillButton { label: "Show a new QR code"; primary: true; clicked => { root.command("open-pairing"); } }
+                                    PillButton { label: "Show a new code"; primary: true; clicked => { root.command("open-pairing"); } }
                                 }
                                 if !root.devices-available : Text { text: root.device-notice; color: Palette.muted; wrap: word-wrap; }
                             }
@@ -1099,8 +1121,8 @@ export component FeatherClip inherits Window {
             }
             Rectangle {
                 x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                width: min(400px, parent.width - 32px);
-                height: root.pairing-step ? 348px : 362px;
+                width: min(420px, parent.width - 32px);
+                height: 300px;
                 border-radius: 28px; border-width: 1px; border-color: Palette.outline-subtle;
                 background: Palette.surface;
                 drop-shadow-color: #00000033; drop-shadow-blur: 24px; drop-shadow-offset-y: 8px;
@@ -1110,65 +1132,45 @@ export component FeatherClip inherits Window {
                         spacing: 12px; cross-axis-alignment: center;
                         Rectangle {
                             width: 40px; height: 40px; border-radius: 20px; background: Palette.g-blue-bg;
-                            Icon { name: root.pairing-step ? "key" : "add"; tint: Palette.g-blue; width: 20px; height: 20px; x: 10px; y: 10px; }
+                            Icon { name: "key"; tint: Palette.g-blue; width: 20px; height: 20px; x: 10px; y: 10px; }
                         }
-                        Text {
-                            text: "Join a device";
-                            color: Palette.text; font-size: 21px; font-weight: 700;
-                        }
+                        Text { text: "Join a device"; color: Palette.text; font-size: 21px; font-weight: 700; }
                     }
-                    if !root.pairing-step : VerticalLayout {
-                        spacing: 12px; alignment: start;
-                        Text { text: "On the other device, open Pairing. Enter the address shown under its QR code."; color: Palette.muted; font-size: 13.5px; wrap: word-wrap; }
-                        address-entry := DialogField {
-                            text <=> root.manual-address; label: "IP address or hostname"; placeholder: "IP address or hostname";
+                    Text {
+                        text: "On the other device, open Pairing and type the code it shows.";
+                        color: Palette.muted; font-size: 13.5px; wrap: word-wrap;
+                    }
+                    // Eight boxes; a hidden field takes the typing (and pasting).
+                    Rectangle {
+                        height: 56px;
+                        code-input := TextInput {
+                            x: 0; y: 0; width: 1px; height: 1px; opacity: 0;
+                            single-line: true; enabled: !root.pairing;
+                            accessible-label: "Pairing code";
+                            text <=> root.join-code;
                             init => { self.focus(); }
-                            accepted => { if root.manual-address != "" { port-entry.focus(); } }
+                            edited => { root.code-typed(self.text); }
+                            accepted => { if !root.pairing && root.join-code-chars.length == 8 { root.join-device(root.join-code); } }
                         }
-                        Rectangle {
-                            height: 48px;
-                            port-entry := DialogField {
-                                width: parent.width; text <=> root.manual-port; label: "Port"; input-type: number;
-                                accepted => { if root.manual-address != "" { root.confirm-device-address(root.manual-address, root.manual-port); } }
-                            }
-                            Rectangle {
-                                x: 14px; y: -7px; width: 34px; height: 14px; background: Palette.surface;
-                                Text { text: "Port"; color: Palette.muted; font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                            }
-                            VerticalLayout {
-                                x: parent.width - self.width - 6px; width: 34px; height: parent.height;
-                                padding: 3px; spacing: 1px;
-                                for step in [1, -1] : Rectangle {
-                                    border-radius: 6px; background: step-tap.has-hover ? Palette.surface-high : transparent;
-                                    animate background { duration: 120ms; easing: ease-out; }
-                                    accessible-role: button;
-                                    accessible-label: step > 0 ? "Increase port" : "Decrease port";
-                                    accessible-action-default => { root.step-manual-port(step); }
+                        HorizontalLayout {
+                            alignment: center; spacing: 6px;
+                            for index in 8 : HorizontalLayout {
+                                spacing: 6px;
+                                if index == 4 : Text { text: "–"; font-size: 24px; color: Palette.muted; vertical-alignment: center; }
+                                Rectangle {
+                                    width: 36px; height: 50px; border-radius: 12px;
+                                    background: Palette.surface-container;
+                                    border-width: code-input.has-focus && index == min(root.join-code-chars.length, 7) ? 2px : 1px;
+                                    border-color: code-input.has-focus && index == min(root.join-code-chars.length, 7) ? Palette.primary : Palette.outline;
                                     Text {
-                                        text: step > 0 ? "⌃" : "⌄"; font-size: 14px; color: Palette.muted;
+                                        text: index < root.join-code-chars.length ? root.join-code-chars[index] : "";
+                                        font-size: 24px; font-weight: 800; color: Palette.text;
                                         horizontal-alignment: center; vertical-alignment: center;
                                     }
-                                    step-tap := TouchArea { mouse-cursor: pointer; clicked => { root.step-manual-port(step); } }
                                 }
                             }
                         }
-                    }
-                    if root.pairing-step : VerticalLayout {
-                        alignment: start; spacing: 12px;
-                        Text { text: root.device-address; color: Palette.primary; font-size: 14px; font-weight: 700; overflow: elide; }
-                        Text {
-                            text: "Enter the 6-character code now shown on the other device.";
-                            color: Palette.muted; font-size: 13.5px; wrap: word-wrap;
-                        }
-                        code-entry := DialogField {
-                            label: "Pairing code"; placeholder: "ABC123";
-                            enabled: !root.pairing;
-                            init => { self.focus(); }
-                            text <=> dialog-focus.code;
-                            accepted => {
-                                if !root.pairing && self.text != "" { root.submit-code(self.text); }
-                            }
-                        }
+                        TouchArea { mouse-cursor: text; clicked => { code-input.focus(); } }
                     }
                     if root.device-notice != "" : Text {
                         text: root.device-notice; color: Palette.muted; wrap: word-wrap; overflow: elide;
@@ -1182,19 +1184,61 @@ export component FeatherClip inherits Window {
                             clicked => { root.command("cancel-join"); root.go(Screen.devices); }
                         }
                         PillButton {
-                            label: root.pairing ? (root.pairing-step ? "Pairing…" : "Connecting…") : root.pairing-step ? "Pair" : "Connect";
+                            label: root.pairing ? "Joining…" : "Join";
                             primary: true; height: 40px; min-width: 106px;
-                            enabled: root.devices-available && !root.pairing
-                                && (root.pairing-step ? dialog-focus.code != "" : root.manual-address != "" && root.manual-port != "");
-                            clicked => {
-                                if root.pairing-step { root.submit-code(dialog-focus.code); }
-                                else { root.confirm-device-address(root.manual-address, root.manual-port); }
-                            }
+                            enabled: root.devices-available && !root.pairing && root.join-code-chars.length == 8;
+                            clicked => { root.join-device(root.join-code); }
                         }
                     }
                 }
             }
-            property <string> code;
+        }
+    }
+
+    // A device typed this device's code: the person decides.
+    if root.allow-name != "" : Rectangle {
+        width: parent.width; height: parent.height;
+        background: #0000007a;
+        TouchArea {}
+        FocusScope {
+            width: parent.width; height: parent.height;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape { root.command("deny"); return accept; }
+                if event.text == Key.Return { root.command("allow"); return accept; }
+                return reject;
+            }
+            Rectangle {
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                width: min(400px, parent.width - 32px); height: 212px;
+                border-radius: 28px; border-width: 1px; border-color: Palette.outline-subtle;
+                background: Palette.surface;
+                drop-shadow-color: #00000033; drop-shadow-blur: 24px; drop-shadow-offset-y: 8px;
+                VerticalLayout {
+                    padding: 24px; spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 12px; cross-axis-alignment: center;
+                        Rectangle {
+                            width: 40px; height: 40px; border-radius: 20px; background: Palette.g-blue-bg;
+                            Icon { name: "devices"; tint: Palette.g-blue; width: 20px; height: 20px; x: 10px; y: 10px; }
+                        }
+                        Text {
+                            text: "Allow " + root.allow-name + " to connect?";
+                            color: Palette.text; font-size: 19px; font-weight: 700; wrap: word-wrap; horizontal-stretch: 1;
+                        }
+                    }
+                    Text {
+                        text: "It typed this device's code. Once allowed, the two devices share their clipboard history.";
+                        color: Palette.muted; font-size: 13px; wrap: word-wrap;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        alignment: end; spacing: 8px;
+                        PillButton { label: "Don't allow"; flat: true; height: 40px; clicked => { root.command("deny"); } }
+                        PillButton { label: "Allow"; primary: true; height: 40px; min-width: 106px; clicked => { root.command("allow"); } }
+                    }
+                }
+            }
         }
     }
 }
@@ -1434,6 +1478,16 @@ component Characters inherits Rectangle {
     in property <int> recent-version;
     callback choose(string);
     pure callback rows-for(bool, int, string, int) -> [CharacterRow];
+    pure callback name-of(string) -> string;
+    // The character under the pointer, shown with its name after a short pause.
+    property <string> hovered;
+    property <length> hovered-x;
+    property <length> hovered-y;
+    property <bool> show-name;
+    name-delay := Timer {
+        interval: 400ms; running: false;
+        triggered => { root.show-name = root.hovered != ""; self.running = false; }
+    }
     border-radius: 20px;
     border-width: 1px;
     border-color: Palette.outline-subtle;
@@ -1459,8 +1513,40 @@ component Characters inherits Rectangle {
                 accessible-label: glyph;
                 accessible-action-default => { root.choose(glyph); }
                 Text { text: glyph; font-size: 23px; font-family: root.symbols ? row.fonts[index] : root.emoji-font; color: Palette.text; horizontal-alignment: center; vertical-alignment: center; }
-                glyph-tap := TouchArea { mouse-cursor: pointer; clicked => { root.choose(glyph); } }
+                glyph-tap := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.choose(glyph); }
+                    changed has-hover => {
+                        if self.has-hover {
+                            root.hovered = glyph;
+                            root.hovered-x = parent.absolute-position.x - root.absolute-position.x + 20px;
+                            root.hovered-y = parent.absolute-position.y - root.absolute-position.y;
+                            root.show-name = false;
+                            name-delay.running = false;
+                            name-delay.running = true;
+                        } else if root.hovered == glyph {
+                            root.hovered = "";
+                            root.show-name = false;
+                            name-delay.running = false;
+                        }
+                    }
+                }
             }
+        }
+    }
+    if root.show-name && root.hovered != "" : Rectangle {
+        property <string> label: root.name-of(root.hovered);
+        visible: self.label != "";
+        x: clamp(root.hovered-x - self.width / 2, 8px, root.width - self.width - 8px);
+        // Above the character, or below it in the top row.
+        y: root.hovered-y >= 34px ? root.hovered-y - 32px : root.hovered-y + 46px;
+        width: name-text.preferred-width + 18px; height: 26px;
+        background: Palette.text;
+        border-radius: 13px;
+        drop-shadow-color: #00000028; drop-shadow-blur: 6px; drop-shadow-offset-y: 2px;
+        name-text := Text {
+            text: parent.label; color: Palette.surface; font-size: 12px; font-weight: 600;
+            vertical-alignment: center; horizontal-alignment: center;
         }
     }
 }
@@ -1534,6 +1620,7 @@ export component HistoryWindow inherits Window {
     callback insert-character(string, bool);
     pure callback character-rows(bool, int, string, int) -> [CharacterRow];
     pure callback first-character(bool, string) -> string;
+    pure callback character-name(string) -> string;
     // Changes when the recent rows change, so the pickers lay out again.
     in property <int> recent-version;
     property <string> character-query;
@@ -1585,8 +1672,6 @@ export component HistoryWindow inherits Window {
         root.menu-open = false;
         root.entry-menu-open = false;
         root.in-search = false;
-        root.edit-arrows = false;
-        search-idle.stop();
         search-field.focus();
     }
     property <[{label: string, icon: string, tint: color}]> filters: [
@@ -1598,13 +1683,10 @@ export component HistoryWindow inherits Window {
         { label: "Files", icon: "file", tint: Palette.primary },
     ];
 
+    // Keyboard zones: `in-search` puts the arrows, Home and End to work on the search text;
+    // otherwise they move through the clips. Typing, a click on the field or Up/Shift+Tab
+    // enter the search; Down/Tab or a click on a clip go back to the clips.
     property <bool> in-search;
-    property <bool> edit-arrows;
-    search-idle := Timer {
-        interval: 500ms;
-        running: false;
-        triggered => { root.edit-arrows = false; self.stop(); }
-    }
 
     focus-search => {
         if root.character-panel != 0 {
@@ -1613,17 +1695,18 @@ export component HistoryWindow inherits Window {
         }
         root.character-panel = 0;
         root.in-search = false;
-        root.edit-arrows = false;
-        search-idle.stop();
         search-field.focus();
     }
 
     engage-search => {
         if root.character-panel != 0 { return; }
         root.in-search = true;
-        root.edit-arrows = true;
-        search-idle.start();
-        search-idle.restart();
+    }
+
+    function enter-search() {
+        root.in-search = true;
+        let end = 2147483647;
+        search-field.set-selection-offsets(end, end);
     }
 
     function handle-navigation(event: KeyEvent) -> EventResult {
@@ -1648,8 +1731,6 @@ export component HistoryWindow inherits Window {
                     root.search("");
                 }
                 root.in-search = false;
-                root.edit-arrows = false;
-                search-idle.stop();
             } else {
                 root.dismiss();
             }
@@ -1676,30 +1757,70 @@ export component HistoryWindow inherits Window {
             if root.in-search {
                 return reject;
             }
-            if !event.repeat && root.items.length > 0 {
+            if root.items.length == 0 {
+                return accept;
+            }
+            if !event.repeat {
                 if root.marks.length == 0 || root.marked-count > 0 {
                     root.remove-item(root.items[root.selected-index].id, root.marks.length > 0);
+                }
+            } else if root.marks.length == 0 {
+                // Held down: keep deleting clip after clip, stepping over pinned ones.
+                let next = root.unpinned-from(root.selected-index);
+                if next >= 0 {
+                    root.move-selection(next);
+                    root.remove-item(root.items[next].id, false);
                 }
             }
             return accept;
         }
-        if event.text == Key.LeftArrow || event.text == Key.RightArrow
-            || event.text == Key.UpArrow || event.text == Key.DownArrow {
-            if root.in-search && root.edit-arrows {
-                search-idle.restart();
-                if event.text == Key.LeftArrow || event.text == Key.RightArrow {
-                    return reject;
-                }
-                let offset = event.text == Key.UpArrow ? 0 : 2147483647;
-                search-field.set-selection-offsets(event.modifiers.shift ? search-field.anchor-position-byte-offset : offset, offset);
-            } else {
-                root.in-search = false;
-                root.navigate-cards(root.selected-index + (event.text == Key.RightArrow || event.text == Key.DownArrow ? 1 : -1), event.modifiers.control, event.modifiers.shift);
+        let back-tab = event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift);
+        if event.text == Key.Tab || back-tab {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                return reject;
             }
+            if back-tab {
+                root.enter-search();
+            } else if root.items.length > 0 {
+                root.in-search = false;
+            }
+            return accept;
+        }
+        if root.in-search {
+            if event.text == Key.DownArrow {
+                if root.items.length > 0 {
+                    root.in-search = false;
+                }
+                return accept;
+            }
+            // Up and Home go to the start of the text, End to the end (Shift selects), the
+            // same on every platform; Left and Right are the field's own.
+            if event.text == Key.UpArrow || event.text == Key.Home || event.text == Key.End {
+                let offset = event.text == Key.End ? 2147483647 : 0;
+                search-field.set-selection-offsets(event.modifiers.shift ? search-field.anchor-position-byte-offset : offset, offset);
+                return accept;
+            }
+            return reject;
+        }
+        if event.text == Key.UpArrow {
+            root.enter-search();
+            return accept;
+        }
+        if event.text == Key.DownArrow {
+            return accept;
+        }
+        if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+            root.navigate-cards(root.selected-index + (event.text == Key.RightArrow ? 1 : -1), event.modifiers.control, event.modifiers.shift);
+            return accept;
+        }
+        if event.text == Key.Home || event.text == Key.End {
+            root.navigate-cards(event.text == Key.Home ? 0 : root.items.length - 1 + (root.can-load-more ? 1 : 0), event.modifiers.control, event.modifiers.shift);
             return accept;
         }
         return reject;
     }
+
+    callback unpinned-from(int) -> int;
 
     function navigate-cards(index: int, control: bool, shift: bool) {
         if index >= root.items.length && root.can-load-more {
@@ -1733,8 +1854,6 @@ export component HistoryWindow inherits Window {
     callback scroll-history(int);
     scroll-history(direction) => {
         root.in-search = false;
-        root.edit-arrows = false;
-        search-idle.stop();
         if root.marks.length > 0 {
             root.navigate-cards(root.selected-index + direction, true, false);
         } else {
@@ -1917,8 +2036,6 @@ export component HistoryWindow inherits Window {
                     select(control, shift) => {
                         root.select-card(self.index, control, shift);
                         root.in-search = false;
-                        root.edit-arrows = false;
-                        search-idle.stop();
                     }
                     paste => { root.paste(self.item.id); }
                     drag(grab-x, grab-y) => {
@@ -1953,6 +2070,7 @@ export component HistoryWindow inherits Window {
                 query: root.character-query;
                 recent-version: root.recent-version;
                 rows-for(symbols, columns, query, version) => { return root.character-rows(symbols, columns, query, version); }
+                name-of(glyph) => { return root.character-name(glyph); }
                 choose(value) => { root.insert-character(value, root.character-panel == 2); }
             }
             if root.character-panel == 0 && root.items.length == 0 : Text {

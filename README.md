@@ -14,8 +14,9 @@ server in between. It runs on Linux, macOS and Android.
 - Reads text in images (Tesseract on Linux, Apple Vision on macOS), so screenshots are
   searchable and Copy text works on them.
 - Emoji and symbol pickers, searchable by name, with a "Most recent" row.
-- Syncs with your paired devices on the local network or over the internet. Pairing uses
-  a one-time code; everything is encrypted end to end and no account or server is needed.
+- Syncs with your paired devices on the local network or over the internet. To pair, type
+  the 8-character code one device shows (or scan its QR code) on the other, then allow it;
+  everything is encrypted end to end and no account or server is needed.
 - Light and dark themes; the same interface on every desktop platform.
 
 | | |
@@ -54,7 +55,7 @@ telemetry. You can switch the internet route off in Settings.
   Each device's key is pinned at pairing, so nobody can slip in later.
 - Pairing uses a short one-time code turned into a strong shared key with SPAKE2, so the
   code can't be guessed offline. Codes expire after 30 seconds, failed tries slow down,
-  and pairing closes after 20 failed attempts.
+  pairing closes after 20 failed attempts, and nothing pairs until you press Allow.
 - Strict limits everywhere: handshake and transfer timeouts, connections per address
   and per device, message sizes, and a bounded image decoder on every path.
 - Received files never overwrite an existing file, and partial downloads are private.

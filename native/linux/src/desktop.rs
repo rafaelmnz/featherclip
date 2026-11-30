@@ -1037,6 +1037,7 @@ struct Commands {
     history: Box<dyn Fn() + Send + Sync>,
     main: Box<dyn Fn() + Send + Sync>,
     show_history: Box<dyn Fn() + Send + Sync>,
+    file_manager_focused: Box<dyn Fn(bool) + Send + Sync>,
 }
 
 #[zbus::interface(name = "io.github.featherclip.Native")]
@@ -1055,6 +1056,11 @@ impl Commands {
         (self.show_history)();
     }
 
+    /// From the GNOME Shell integration while FeatherClip offers a copied image.
+    fn file_manager_focused(&self, focused: bool) {
+        (self.file_manager_focused)(focused);
+    }
+
     fn quit(&self) {
         let _ = slint::quit_event_loop();
     }
@@ -1064,6 +1070,7 @@ pub fn serve_commands(
     history: impl Fn() + Send + Sync + 'static,
     main: impl Fn() + Send + Sync + 'static,
     show_history: impl Fn() + Send + Sync + 'static,
+    file_manager_focused: impl Fn(bool) + Send + Sync + 'static,
 ) -> zbus::Result<bus::Connection> {
     bus::serve(
         BUS_NAME,
@@ -1072,6 +1079,7 @@ pub fn serve_commands(
             history: Box::new(history),
             main: Box::new(main),
             show_history: Box::new(show_history),
+            file_manager_focused: Box::new(file_manager_focused),
         },
         Duration::from_millis(700),
     )

@@ -372,7 +372,7 @@ impl Platform for MacOs {
         login::set_enabled(enabled)
     }
 
-    fn choose_path(folder: bool) -> history::Result<Option<PathBuf>> {
+    fn choose_path(folder: bool) -> history::Result<Vec<PathBuf>> {
         files::choose_path(folder)
     }
 

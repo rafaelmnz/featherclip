@@ -25,6 +25,9 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 const ALPN: &[u8] = b"featherclip/sync/2";
+/// Pairing by code over the internet: the device showing the code listens on an endpoint
+/// whose key comes from the code, so the joining device can dial it knowing only the code.
+const PAIR_ALPN: &[u8] = b"featherclip/pair/4";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The iroh secret for this device, derived from its device key (nothing new to store).
@@ -45,6 +48,12 @@ pub struct Relay {
     bridged: Arc<Mutex<HashSet<SocketAddr>>>,
 }
 
+/// The iroh secret of the pairing endpoint for one code. It lives only while that code is
+/// on screen (30 seconds), and the code itself is still checked with SPAKE2 afterwards.
+pub fn pairing_secret(code: &str) -> Key {
+    blake3::derive_key("FeatherClip 4 pairing endpoint key", code.as_bytes())
+}
+
 impl Relay {
     /// Binds the endpoint and serves paired devices (`allowed`) by passing their streams to
     /// this device's own sync listener on `local_port`.
@@ -53,16 +62,31 @@ impl Relay {
         local_port: u16,
         allowed: Arc<dyn Fn(&Key) -> bool + Send + Sync>,
     ) -> Result<Self> {
+        Self::serve(secret(device_private), ALPN, local_port, allowed)
+    }
+
+    /// The endpoint for the code on the Pairing screen: anyone may connect (the pairing
+    /// itself checks the code), and its streams go to the same local listener.
+    pub fn start_pairing(code: &str, local_port: u16) -> Result<Self> {
+        Self::serve(pairing_secret(code), PAIR_ALPN, local_port, Arc::new(|_| true))
+    }
+
+    fn serve(
+        secret: Key,
+        alpn: &[u8],
+        local_port: u16,
+        allowed: Arc<dyn Fn(&Key) -> bool + Send + Sync>,
+    ) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("featherclip-internet")
             .enable_all()
             .build()?;
-        let secret = SecretKey::from_bytes(&secret(device_private));
+        let secret = SecretKey::from_bytes(&secret);
         let endpoint = runtime.block_on(
             Endpoint::builder(presets::N0)
                 .secret_key(secret)
-                .alpns(vec![ALPN.to_vec()])
+                .alpns(vec![alpn.to_vec()])
                 .bind(),
         )?;
         // A home relay first, so this device can be dialled (and its address published).
@@ -162,6 +186,58 @@ impl Relay {
             }
         });
         Ok(std::net::TcpStream::connect_timeout(&address, Duration::from_secs(3))?)
+    }
+}
+
+/// Joining device: the connection to a pairing endpoint, kept open while the returned
+/// local stream is in use.
+pub struct PairingDial {
+    runtime: tokio::runtime::Runtime,
+    endpoint: Endpoint,
+}
+
+/// Dials the device showing `code` over the internet and returns a local TCP connection
+/// carrying the stream (fails when no device shows that code).
+pub fn dial_pairing(code: &str) -> Result<(PairingDial, std::net::TcpStream)> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name("featherclip-pairing")
+        .enable_all()
+        .build()?;
+    let id = SecretKey::from_bytes(&pairing_secret(code)).public();
+    let endpoint = runtime.block_on(Endpoint::builder(presets::N0).bind())?;
+    let dialing = endpoint.clone();
+    let (connection, send, receive) = runtime.block_on(async move {
+        tokio::time::timeout(CONNECT_TIMEOUT, async move {
+            let connection = dialing.connect(id, PAIR_ALPN).await?;
+            let (send, receive) = connection.open_bi().await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((connection, send, receive))
+        })
+        .await
+        .map_err(|_| "No device with this code was found")?
+    }).map_err(|_| "No device with this code was found. Check the code, or that the other device shows it.")?;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let address = listener.local_addr()?;
+    listener.set_nonblocking(true)?;
+    let listener = {
+        let _context = runtime.enter();
+        tokio::net::TcpListener::from_std(listener)?
+    };
+    runtime.spawn(async move {
+        if let Ok(Ok((local, _))) = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await {
+            bridge(local, send, receive, connection).await;
+        }
+    });
+    let stream = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+    Ok((PairingDial { runtime, endpoint }, stream))
+}
+
+impl Drop for PairingDial {
+    fn drop(&mut self) {
+        let endpoint = self.endpoint.clone();
+        let _ = self.runtime.block_on(async move {
+            tokio::time::timeout(Duration::from_secs(2), endpoint.close()).await
+        });
     }
 }
 

@@ -7,7 +7,7 @@ use crate::{
 use slint::{PhysicalPosition, PhysicalSize};
 use std::{
     collections::HashMap,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     thread,
     time::{Duration, Instant},
 };
@@ -515,11 +515,13 @@ impl Source {
     }
 }
 
-/// Puts an image on the clipboard both as PNG data and as a file with its proper name, so
-/// a file manager pastes (and receives drops of) "Screenshot <date> <time>.png" or the
-/// original file name instead of saving the data as "Pasted image.png", while other apps
-/// still get the picture. Serves the clipboard until another app takes it over.
-pub fn offer_image_with_file(png: Vec<u8>, name: &str) -> Result<()> {
+/// Puts an image on the clipboard as a file with its proper name ("Screenshot <date>
+/// <time>.png" or the original file name) and, with `with_png`, as PNG data for other
+/// apps. File managers get the file only: GNOME Files saves offered PNG data as
+/// "Pasted image.png" even when a file is offered too. Serves the clipboard until another
+/// app takes it over.
+/// The returned flag stays set while this offer owns the clipboard.
+pub fn offer_image_with_file(png: Vec<u8>, name: &str, with_png: bool) -> Result<Arc<AtomicBool>> {
     let (directory, path) = drag_file(name, &png)?;
     let uri = url::Url::from_file_path(&path).map_err(|_| "Invalid file path")?;
     let (conn, screen) = x11rb::connect(None)?;
@@ -530,17 +532,21 @@ pub fn offer_image_with_file(png: Vec<u8>, name: &str) -> Result<()> {
     let window = conn.generate_id()?;
     conn.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new())?
         .check()?;
-    let data = vec![
+    let mut data = vec![
         (gnome_files, format!("copy\n{uri}").into_bytes()),
         (atoms.Uri, format!("{uri}\r\n").into_bytes()),
-        (atoms.Png, png),
     ];
+    if with_png {
+        data.push((atoms.Png, png));
+    }
     conn.set_selection_owner(window, clipboard, CURRENT_TIME)?.check()?;
     if conn.get_selection_owner(clipboard)?.reply()?.owner != window {
         return Err("Could not take the clipboard".into());
     }
     conn.flush()?;
     let mut source = Source { conn, root, window, atoms, data, incr: HashMap::new(), _image_directory: Some(directory) };
+    let live = Arc::new(AtomicBool::new(true));
+    let serving = live.clone();
     thread::Builder::new().name("clipboard-image-file".into()).spawn(move || {
         while let Ok(event) = source.conn.wait_for_event() {
             let result = match event {
@@ -555,10 +561,11 @@ pub fn offer_image_with_file(png: Vec<u8>, name: &str) -> Result<()> {
                 break;
             }
         }
+        serving.store(false, Ordering::SeqCst);
         let _ = source.conn.destroy_window(source.window);
         let _ = source.conn.flush();
     })?;
-    Ok(())
+    Ok(live)
 }
 
 /// Keep a private named file for as long as the selection owner serves its URI.

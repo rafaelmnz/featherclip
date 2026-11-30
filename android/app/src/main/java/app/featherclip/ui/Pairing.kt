@@ -32,7 +32,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,6 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -87,7 +90,7 @@ import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.Executors
 
 private const val CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-private const val CODE_LENGTH = 6
+private const val CODE_LENGTH = 8
 private const val CODE_SECONDS = 30L
 
 /** Keeps only pairing-code characters, mapping look-alikes the way Crockford base32 does. */
@@ -101,19 +104,20 @@ fun cleanCode(raw: String): String = raw.uppercase().mapNotNull { c ->
 
 @Composable
 fun PairingScreen(state: AppState) {
+    // Joining by scanning the other device's QR code is what this page opens on.
     var tab by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         Box(Modifier.fillMaxWidth().padding(bottom = 14.dp), contentAlignment = Alignment.Center) {
-            ChoiceBar(listOf("Show QR code", "Join a device"), tab, width = null, height = 50.dp) { tab = it }
+            ChoiceBar(listOf("Join a device", "Show code"), tab, width = null, height = 50.dp) { tab = it }
         }
-        if (tab == 0) ShowCode(state) else JoinDevice(state)
+        if (tab == 0) JoinDevice(state) else ShowCode(state)
         Spacer(Modifier.height(32.dp))
     }
 }
 
 /**
- * This phone accepts one new device while this page is open: it shows a QR code (addresses
- * only, nothing secret), and once that device connects, a one-time code to type there.
+ * This phone accepts one new device while this page is open: it shows an 8-character code
+ * (and the same code as a QR code) for 30 seconds, then asks before letting the device in.
  */
 @Composable
 private fun ShowCode(state: AppState) {
@@ -122,105 +126,122 @@ private fun ShowCode(state: AppState) {
         state.io { Native.request("openPairing") }
         onDispose {
             state.pairingLink = ""
-            state.shownCode = null
+            state.pairingCode = null
+            state.allowName = null
             state.io { Native.request("closePairing") }
         }
     }
     var remaining by remember { mutableLongStateOf(CODE_SECONDS) }
-    LaunchedEffect(state.shownCode, state.codeExpires) {
-        while (state.shownCode != null) {
+    LaunchedEffect(state.pairingCode, state.codeExpires) {
+        while (state.pairingCode != null) {
             remaining = ((state.codeExpires - System.currentTimeMillis() + 999) / 1000).coerceIn(0, CODE_SECONDS)
-            if (remaining == 0L) state.shownCode = null
+            if (remaining == 0L) break
             delay(250)
         }
     }
-    val code = state.shownCode
+    val code = state.pairingCode
+    val expired = code != null && remaining == 0L
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(fc.sidebar).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (code != null) {
-            Column(Modifier.fillMaxWidth()) {
-                T("Type this code on the other device", 19.sp, FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                T("It works once and expires in 30 seconds.", 13.5.sp, color = fc.muted)
-            }
-            CodeTiles(code)
-            CountdownRing(remaining, CODE_SECONDS)
-        } else {
-            Column(Modifier.fillMaxWidth()) {
-                T("Scan with your other device", 19.sp, FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                T(
-                    "On the other device open Pairing › Join a device and scan this code. This phone then shows a one-time code to type there.",
-                    13.5.sp, color = fc.muted, lineHeight = 19.sp,
-                )
-            }
-            Box(
-                Modifier.size(232.dp).clip(RoundedCornerShape(28.dp)).background(Color.White).padding(16.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    state.pairingLink.isNotEmpty() -> {
+        Column(Modifier.fillMaxWidth()) {
+            T("Pair a device", 19.sp, FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            T(
+                "On the other device, choose Join a device and type this code, or scan the QR code with another phone.",
+                13.5.sp, color = fc.muted, lineHeight = 19.sp,
+            )
+        }
+        Box(
+            Modifier.size(232.dp).clip(RoundedCornerShape(28.dp)).background(Color.White).padding(16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                state.pairingLink.isNotEmpty() -> {
+                    Box(Modifier.fillMaxSize().alpha(if (expired) 0.12f else 1f), contentAlignment = Alignment.Center) {
                         QrCode(state.pairingLink, Modifier.fillMaxSize())
                         Box(
                             Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Color.White),
                             contentAlignment = Alignment.Center,
                         ) { Image(painterResource(R.drawable.logo), null, Modifier.size(36.dp)) }
                     }
-                    state.pairingClosed -> T("Pairing closed", 15.sp, FontWeight.Bold, Color(0xFF1F1F1F))
-                    else -> T("Opening…", 15.sp, color = Color(0xFF5F6368))
+                    if (expired) {
+                        // Expired: the refresh button in the middle shows a new code and QR code.
+                        Box(
+                            Modifier.size(76.dp).clip(CircleShape).background(fc.primary)
+                                .clickable { state.io { Native.request("newCode") } },
+                            contentAlignment = Alignment.Center,
+                        ) { Ic("sync", fc.onPrimary, 32.dp) }
+                    }
                 }
+                state.pairingClosed -> T("Pairing closed", 15.sp, FontWeight.Bold, Color(0xFF1F1F1F))
+                else -> T("Opening…", 15.sp, color = Color(0xFF5F6368))
             }
-            val address = state.addresses.split(',', ' ').firstOrNull { it.isNotBlank() }
-            if (address != null && state.pairingLink.isNotEmpty()) {
-                T("Or type this phone's address: $address:${state.port}", 13.5.sp, color = fc.muted, mono = true)
-            }
-            if (state.pairingClosed) {
-                Pill("Show a new QR code", "tonal", icon = "update") { state.io { Native.request("openPairing") } }
-            }
+        }
+        if (code != null) {
+            CodeTiles(code, dim = expired)
+            T(
+                if (expired) "This code expired. Tap the button on the QR code for a new one."
+                else "Valid for $remaining more seconds.",
+                13.sp, color = fc.muted,
+            )
+        }
+        if (state.pairingClosed) {
+            Pill("Show a new code", "tonal", icon = "update") { state.io { Native.request("openPairing") } }
         }
     }
     Spacer(Modifier.height(14.dp))
     InfoBox(
         AnnotatedString(
-            "Pairing is open only while this page is shown, for one device at a time, and closes after 10 minutes or repeated wrong codes. The code itself never crosses the network.",
+            "Pairing is open only while this page is shown, for one device at a time, and closes after repeated wrong codes. You decide whether a device that typed the code may connect. The code itself never crosses the network.",
         ),
     )
-}
-
-@Composable
-private fun CodeTiles(code: String, active: Int = -1) {
-    val fc = LocalFc.current
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        for (index in 0 until CODE_LENGTH) {
-            val (_, container, onContainer) = fc.tint(if (index < 3) "blue" else "green")
-            val focused = index == active
-            Box(
-                Modifier.weight(1f).height(60.dp).clip(RoundedCornerShape(16.dp))
-                    .background(if (code.getOrNull(index) == null && !focused) fc.sc else container)
-                    .then(if (focused) Modifier.border(2.dp, fc.primary, RoundedCornerShape(16.dp)) else Modifier),
-                contentAlignment = Alignment.Center,
-            ) { T(code.getOrNull(index)?.toString() ?: "", 26.sp, FontWeight.Bold, onContainer, mono = true) }
-        }
+    state.allowName?.let { name ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Allow $name to connect?") },
+            text = { Text("It typed this phone's code. Once allowed, the two devices share their clipboard history.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.allowName = null
+                    state.io { Native.request("allow", "allow" to true) }
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    state.allowName = null
+                    state.io { Native.request("allow", "allow" to false) }
+                }) { Text("Don't allow") }
+            },
+        )
     }
 }
 
+/** Eight tiles, ABCD-1234; `active` outlines the tile being typed (-1: none). */
 @Composable
-private fun CountdownRing(remaining: Long, total: Long) {
+private fun CodeTiles(code: String, active: Int = -1, dim: Boolean = false, typing: Boolean = false) {
     val fc = LocalFc.current
-    Box(Modifier.size(70.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val stroke = 6.dp.toPx()
-            drawArc(fc.sc, 0f, 360f, false, style = Stroke(stroke), topLeft = Offset(stroke / 2, stroke / 2), size = Size(size.width - stroke, size.height - stroke))
-            drawArc(
-                fc.primary, -90f, 360f * remaining / total, false,
-                style = Stroke(stroke, cap = StrokeCap.Round),
-                topLeft = Offset(stroke / 2, stroke / 2), size = Size(size.width - stroke, size.height - stroke),
-            )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().alpha(if (dim) 0.4f else 1f),
+    ) {
+        for (index in 0 until CODE_LENGTH) {
+            if (index == 4) T("–", 20.sp, FontWeight.Bold, fc.muted)
+            val (_, container, onContainer) = fc.tint(if (index < 4) "blue" else "green")
+            val focused = index == active
+            val filled = code.getOrNull(index) != null
+            Box(
+                Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(13.dp))
+                    .background(if (typing || !filled) fc.sc else container)
+                    .then(if (focused) Modifier.border(2.dp, fc.primary, RoundedCornerShape(13.dp)) else Modifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                T(code.getOrNull(index)?.toString() ?: "", 22.sp, FontWeight.Bold, if (typing) fc.text else onContainer, mono = true)
+            }
         }
-        T("%d:%02d".format(remaining / 60, remaining % 60), 15.sp, FontWeight.Bold)
     }
 }
 
@@ -248,111 +269,111 @@ fun QrCode(text: String, modifier: Modifier = Modifier) {
 private fun JoinDevice(state: AppState) {
     val fc = LocalFc.current
     val context = LocalContext.current
+    var code by remember { mutableStateOf("") }
+    // Scanning the other device's QR code is the default; typing its code is the alternative.
+    var typing by remember { mutableStateOf(false) }
     var granted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     LaunchedEffect(Unit) { if (!granted) permission.launch(Manifest.permission.CAMERA) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(typing) { if (typing) runCatching { focus.requestFocus() } }
     DisposableEffect(Unit) {
         onDispose {
-            if (state.joinStep != JoinStep.Scan) {
-                state.joinStep = JoinStep.Scan
+            if (state.joinStep != JoinStep.Idle) {
+                state.joinStep = JoinStep.Idle
                 state.io { Native.request("cancelJoin") }
             }
         }
     }
-    fun join(target: String) {
-        state.joinStep = JoinStep.Connecting
+    val busy = state.joinStep != JoinStep.Idle
+    fun send(op: String, vararg args: Pair<String, Any?>) {
+        state.joinStep = JoinStep.Searching
         state.io {
             try {
-                Native.request("join", "target" to target)
+                Native.request(op, *args)
             } catch (failure: Throwable) {
-                withContext(Dispatchers.Main) { state.joinStep = JoinStep.Scan }
+                withContext(Dispatchers.Main) { state.joinStep = JoinStep.Idle }
                 throw failure
             }
         }
     }
+    fun join() {
+        if (code.length != CODE_LENGTH || busy) return
+        send("join", "target" to code)
+    }
     fun cancel() {
-        state.joinStep = JoinStep.Scan
+        state.joinStep = JoinStep.Idle
         state.io { Native.request("cancelJoin") }
     }
 
-    if (state.joinStep == JoinStep.EnterCode || state.joinStep == JoinStep.Checking) {
-        EnterCode(state, onCancel = ::cancel)
-        return
-    }
-    Box(
-        Modifier.fillMaxWidth().aspectRatio(1.15f).clip(RoundedCornerShape(28.dp))
-            .background(Brush.radialGradient(listOf(Color(0xFF4A505A), Color(0xFF262A31)))),
-    ) {
-        if (granted) {
-            Scanner(Modifier.fillMaxSize()) { raw ->
-                if (state.joinStep != JoinStep.Scan) return@Scanner
-                state.io {
-                    val ok = (Native.request("parseLink", "text" to raw) as? org.json.JSONObject)?.optBoolean("ok") == true
-                    withContext(Dispatchers.Main) {
-                        if (ok) join(raw) else state.message("That is not a FeatherClip pairing code")
-                    }
-                }
-            }
-        } else {
-            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                T("Camera access is needed to scan", 14.sp, color = Color.White)
-                Spacer(Modifier.height(10.dp))
-                Pill("Allow camera", "tonal") { permission.launch(Manifest.permission.CAMERA) }
-            }
+    @Composable
+    fun Progress() {
+        val text = when (state.joinStep) {
+            JoinStep.Searching -> "Looking for the device…"
+            JoinStep.Waiting -> "Accept the request on the other device."
+            JoinStep.Idle -> return
         }
-        ViewfinderCorners(Modifier.align(Alignment.Center).size(220.dp))
         Row(
-            Modifier.align(Alignment.BottomCenter).padding(12.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                .background(Color(0xE6202124)).padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(fc.sidebar)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Ic("info", Color.White, 18.dp)
-            T(
-                if (state.joinStep == JoinStep.Connecting) "Connecting…" else "Point the camera at the QR code on the other device's Pairing page",
-                13.5.sp, color = Color.White, modifier = Modifier.weight(1f),
-            )
-            if (state.joinStep == JoinStep.Connecting) {
-                T("Cancel", 14.sp, FontWeight.Bold, Color(0xFFA8C7FA), modifier = Modifier.clickable { cancel() }.padding(4.dp))
-            }
+            T(text, 14.sp, FontWeight.Bold, modifier = Modifier.weight(1f))
+            Pill("Cancel", "text") { cancel() }
         }
     }
-    Spacer(Modifier.height(18.dp))
-    Section("Or type its address")
-    Spacer(Modifier.height(8.dp))
-    var address by remember { mutableStateOf("") }
-    OutlinedTextField(
-        value = address,
-        onValueChange = { address = it.trim() },
-        singleLine = true,
-        label = { Text("Address shown under its QR code") },
-        placeholder = { Text("192.168.1.20:24940") },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Spacer(Modifier.height(12.dp))
-    Pill(
-        if (state.joinStep == JoinStep.Connecting) "Connecting…" else "Connect",
-        modifier = Modifier.fillMaxWidth(),
-        enabled = address.isNotEmpty() && state.joinStep == JoinStep.Scan,
-        height = 50.dp,
-    ) { join(address) }
-}
 
-/** Step two of joining: the 6 characters the other device now shows. */
-@Composable
-private fun EnterCode(state: AppState, onCancel: () -> Unit) {
-    val fc = LocalFc.current
-    var code by remember { mutableStateOf("") }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    val checking = state.joinStep == JoinStep.Checking
-    fun submit() {
-        if (code.length != CODE_LENGTH || checking) return
-        state.joinStep = JoinStep.Checking
-        state.io { Native.request("submitCode", "code" to code) }
+    if (!typing) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1.15f).clip(RoundedCornerShape(28.dp))
+                .background(Brush.radialGradient(listOf(Color(0xFF4A505A), Color(0xFF262A31)))),
+        ) {
+            if (granted) {
+                Scanner(Modifier.fillMaxSize()) { raw ->
+                    if (state.joinStep != JoinStep.Idle) return@Scanner
+                    state.io {
+                        val result = Native.request("parseLink", "text" to raw) as? org.json.JSONObject
+                        withContext(Dispatchers.Main) {
+                            when {
+                                result?.optBoolean("ok") == true -> send("join", "target" to raw)
+                                result?.optBoolean("old") == true ->
+                                    state.message("That device runs an older FeatherClip. Update it to pair.")
+                                else -> state.message("That is not a FeatherClip pairing code")
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    T("Camera access is needed to scan", 14.sp, color = Color.White)
+                    Spacer(Modifier.height(10.dp))
+                    Pill("Allow camera", "tonal") { permission.launch(Manifest.permission.CAMERA) }
+                }
+            }
+            ViewfinderCorners(Modifier.align(Alignment.Center).size(220.dp))
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(12.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xE6202124)).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Ic("info", Color.White, 18.dp)
+                T(
+                    "On the other device open Pairing, then point the camera at its QR code",
+                    13.5.sp, color = Color.White, modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Progress()
+        if (busy) Spacer(Modifier.height(14.dp))
+        Pill("Type the code instead", "tonal", modifier = Modifier.fillMaxWidth(), enabled = !busy, height = 50.dp) {
+            typing = true
+        }
+        return
     }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(fc.sidebar).padding(18.dp),
@@ -361,37 +382,45 @@ private fun EnterCode(state: AppState, onCancel: () -> Unit) {
         Column {
             T("Type the code", 19.sp, FontWeight.Bold)
             Spacer(Modifier.height(4.dp))
-            T("The other device now shows 6 characters for 30 seconds.", 13.5.sp, color = fc.muted)
+            T("On the other device, open Pairing. It shows 8 characters.", 13.5.sp, color = fc.muted)
         }
         BasicTextField(
             value = code,
-            onValueChange = {
-                code = cleanCode(it).take(CODE_LENGTH)
-                if (code.length == CODE_LENGTH) submit()
-            },
+            onValueChange = { code = cleanCode(it).take(CODE_LENGTH) },
             singleLine = true,
-            enabled = !checking,
+            enabled = !busy,
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Characters,
                 keyboardType = KeyboardType.Password,
                 autoCorrectEnabled = false,
+                imeAction = ImeAction.Go,
             ),
+            keyboardActions = KeyboardActions(onGo = { join() }),
             modifier = Modifier.fillMaxWidth().focusRequester(focus),
             decorationBox = { inner ->
                 Box {
                     // The real field stays invisible; the tiles show what was typed.
-                    Box(Modifier.size(1.dp)) { inner() }
-                    CodeTiles(code, active = if (checking) -2 else code.length.coerceAtMost(CODE_LENGTH - 1))
+                    Box(Modifier.size(1.dp).alpha(0f)) { inner() }
+                    CodeTiles(code, active = if (busy) -1 else code.length.coerceAtMost(CODE_LENGTH - 1), typing = true)
                 }
             },
         )
+        when (state.joinStep) {
+            JoinStep.Searching -> T("Looking for the device…", 13.5.sp, color = fc.muted)
+            JoinStep.Waiting -> T("Accept the request on the other device.", 13.5.sp, FontWeight.Bold)
+            JoinStep.Idle -> {}
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill(
-                if (checking) "Checking…" else "Pair", modifier = Modifier.weight(1f),
-                enabled = code.length == CODE_LENGTH && !checking, height = 50.dp,
-            ) { submit() }
-            Pill("Cancel", "text") { onCancel() }
+                if (busy) "Joining…" else "Join", modifier = Modifier.weight(1f),
+                enabled = code.length == CODE_LENGTH && !busy, height = 50.dp,
+            ) { join() }
+            if (busy) Pill("Cancel", "text") { cancel() }
         }
+    }
+    Spacer(Modifier.height(18.dp))
+    Pill("Scan a QR code instead", "tonal", modifier = Modifier.fillMaxWidth(), enabled = !busy, height = 50.dp) {
+        typing = false
     }
 }
 

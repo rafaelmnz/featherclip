@@ -51,7 +51,7 @@ install -m 644 "$icons/LICENSE" "$stage/usr/share/doc/$package/material-icons-LI
 shell_extension="$stage/usr/share/gnome-shell/extensions/featherclip@featherclip.local"
 install -d -m 755 "$shell_extension"
 install -m 644 "$native_dir/gnome-extension/extension.js" "$native_dir/gnome-extension/metadata.json" \
-    "$native_dir/gnome-extension/terminal-apps.txt" "$native_dir/gnome-extension/stylesheet.css" "$shell_extension"
+    "$native_dir/gnome-extension/terminal-apps.txt" "$native_dir/gnome-extension/file-managers.txt" "$native_dir/gnome-extension/stylesheet.css" "$shell_extension"
 install -m 644 "$icons/featherclip-tray.svg" "$shell_extension/tray-color.svg"
 # Keep the regular PNG path used by older running GNOME extension instances.
 install -m 644 "$icons/featherclip-tray.png" "$shell_extension/tray-color.png"

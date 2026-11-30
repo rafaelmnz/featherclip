@@ -4,7 +4,7 @@ members = ["core", "desktop", "linux", "macos", "android"]
 default-members = ["core"]
 
 [workspace.package]
-version = "0.7.2"
+version = "0.8.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 

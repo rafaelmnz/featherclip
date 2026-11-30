@@ -66,10 +66,14 @@ pub struct Pairing {
 }
 
 impl Pairing {
-    /// Joining side: connects and waits until the other device shows its code.
+    /// Joining side: connects and waits until the other device accepts a joining device.
     pub fn open(address: SocketAddr) -> Result<Self> {
+        Self::over(TcpStream::connect_timeout(&address, TIMEOUT)?)
+    }
+
+    /// Like [`Pairing::open`], over a connection that is already open (the internet route).
+    pub fn over(mut stream: TcpStream) -> Result<Self> {
         let deadline = Instant::now() + HANDSHAKE_BUDGET;
-        let mut stream = TcpStream::connect_timeout(&address, TIMEOUT)?;
         stream.set_nodelay(true)?;
         write_full(&mut stream, PAIR, deadline)?;
         let mut ready = [0; 1];
@@ -80,7 +84,7 @@ impl Pairing {
         Ok(Self { stream })
     }
 
-    /// Showing side: tells the joining device that a code is on screen.
+    /// Showing side: tells the joining device that its code can be checked now.
     pub fn ready(&mut self) -> Result<()> {
         write_full(&mut self.stream, &[1], Instant::now() + TIMEOUT)?;
         Ok(())
@@ -95,13 +99,13 @@ impl Pairing {
             &Identity::new(SHOWING),
         );
         write_frame(&mut self.stream, &message, deadline)
-            .map_err(|_| "The code expired. Scan the QR code again.")?;
+            .map_err(|_| "The code expired. Ask for a new one on the other device.")?;
         let mut buffer = [0; 64];
         let reply = read_frame(&mut self.stream, &mut buffer, deadline)
-            .map_err(|_| "The code expired. Scan the QR code again.")?;
+            .map_err(|_| "The code expired. Ask for a new one on the other device.")?;
         let psk = pairing_key(&spake.finish(reply).map_err(|_| "Invalid pairing reply")?);
         Channel::handshake(self.stream, key, Handshake::Pair(psk), true, deadline)
-            .map_err(|_| "Wrong code. Scan the QR code again for a new one.".into())
+            .map_err(|_| "Wrong code. Check the code on the other device.".into())
     }
 
     /// Showing side: `code` is the one on screen; `until` is when it expires.
@@ -227,6 +231,26 @@ impl Channel {
     /// histories, large files) only fail when the other side stops responding.
     pub fn keep_alive(&mut self) {
         self.deadline = Instant::now() + TRANSFER_BUDGET;
+    }
+
+    /// Waits up to `limit` for the other side to start its next message (for answers a
+    /// person gives), then gives the message the usual time to arrive.
+    pub fn wait_for_data(&mut self, limit: Duration) -> Result<()> {
+        self.stream.set_read_timeout(Some(limit.max(Duration::from_millis(1))))?;
+        let waiting = loop {
+            match self.stream.peek(&mut [0; 1]) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                result => break result,
+            }
+        };
+        match waiting {
+            Ok(0) => Err("The other device closed the connection".into()),
+            Ok(_) => {
+                self.keep_alive();
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn send(&mut self, bytes: &[u8]) -> Result<()> {

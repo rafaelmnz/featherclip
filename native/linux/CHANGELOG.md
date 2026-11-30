@@ -1,12 +1,19 @@
 # FeatherClip changelog
 
-## Unreleased
+## 0.8.0
 
 - Desktop: the interface and app logic moved into a part shared by every desktop platform, in preparation for the macOS app. Nothing changes on Linux.
 - The logo in the sidebar is sharp on high-resolution screens.
 - macOS: first build of the app. Clipboard history, paste into the previous app, hold ⌘V to open the history (hold time 300 ms to 1 s in Settings › Shortcuts), menu bar icon (click to open or close the history, right-click for the menu), launch at login, text recognition in images (Apple Vision), Add file, the sync chime, and dragging clips into other apps. The history window slides smoothly. Packaged as a disk image.
 - Emoji and symbols: search them by name, a "Most recent" first row (switch in Settings › Search window), the grid full width on regular screens and the middle third on ultrawide ones, and symbols ordered Math, Fractions, Arrows, Units, then the rest.
+- History window keyboard: typing, Up or Shift+Tab work in the search (Left, Right, Home and End move the cursor there, however long you pause); Down or Tab go to the clips, where Left and Right move between clips and Home and End jump to the first and last. Return pastes, Escape clears the search and then closes.
 - History window: filter by Files; Copy text reads an image again more thoroughly when no text was found; no circle behind the logo.
+- New pairing. The Pairing page shows an 8-character code (ABCD-1234) and the same code as a QR code, valid for 30 seconds; after that a refresh button in the middle of the QR code shows a new one. On the other device, Join a device asks for the code, finds the device on the local network (or over the internet when Sync over the internet is on), and the first device asks "Allow … to connect?". There is no address to type any more. A phone can show a code or join. Devices on 0.7.2 or older cannot pair with 0.8 (update both), but devices already paired keep syncing.
+- Holding Delete or Backspace in the history window removes clip after clip, skipping pinned clips (macOS and Linux).
+- Emoji and symbols: hovering one shows its name.
+- Add file: choose several files at once, each becomes its own clip (Linux, macOS, Android).
+- Linux: an image dragged from the history into a folder, or copied from FeatherClip and pasted there with Ctrl+V, is saved as "Screenshot <date> <time>.png" instead of "Pasted image.png". While a file manager is in front, FeatherClip offers a copied image as that file only; other apps still get the picture. Needs the updated GNOME extension, which loads after logging out and back in.
+- Android: opening the menu moves the history to the right along with it, instead of covering it.
 
 ## 0.7.2
 

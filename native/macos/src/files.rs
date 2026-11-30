@@ -7,8 +7,8 @@ use objc2_foundation::NSString;
 use std::path::PathBuf;
 
 /// Shows the open panel on the main thread and waits for it (called from a worker thread).
-pub fn choose_path(folder: bool) -> history::Result<Option<PathBuf>> {
-    let mut chosen = None;
+pub fn choose_path(folder: bool) -> history::Result<Vec<PathBuf>> {
+    let mut chosen = Vec::new();
     DispatchQueue::main().exec_sync(|| {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
@@ -16,15 +16,15 @@ pub fn choose_path(folder: bool) -> history::Result<Option<PathBuf>> {
         let panel = NSOpenPanel::openPanel(mtm);
         panel.setCanChooseFiles(!folder);
         panel.setCanChooseDirectories(folder);
-        panel.setAllowsMultipleSelection(false);
+        panel.setAllowsMultipleSelection(!folder);
         panel.setCanCreateDirectories(folder);
         let (title, button) =
-            if folder { ("Folder for synced files", "Use Folder") } else { ("Add file to FeatherClip", "Add File") };
+            if folder { ("Folder for synced files", "Use Folder") } else { ("Add files to FeatherClip", "Add") };
         panel.setMessage(Some(&NSString::from_str(title)));
         panel.setPrompt(Some(&NSString::from_str(button)));
         objc2_app_kit::NSApplication::sharedApplication(mtm).activate();
         if panel.runModal() == NSModalResponseOK {
-            chosen = panel.URL().and_then(|url| url.path()).map(|path| PathBuf::from(path.to_string()));
+            chosen = panel.URLs().iter().filter_map(|url| url.path()).map(|path| PathBuf::from(path.to_string())).collect();
         }
     });
     Ok(chosen)
