@@ -26,7 +26,8 @@ server in between. It runs on Linux, macOS and Android.
 
 **Light on memory.** FeatherClip is native Rust with a Slint interface: no Electron, no
 web view, no Java runtime on the desktop. On macOS the whole app is 24 MB on disk, and
-after an hour of use with a full history it used 72 MB of memory and 0.4% CPU. The
+after an hour of use with a full history it used 72 MB of memory and 0.4% CPU. On a
+Linux laptop (GNOME, arm64) it settles at about 80 MB. The
 emoji and symbol pickers only draw the rows on screen, and large images are refused
 before decoding (about 12.5 megapixels at most), so a huge paste can't fill memory.
 
