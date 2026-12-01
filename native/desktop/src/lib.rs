@@ -17,6 +17,7 @@ mod previews;
 #[cfg(test)]
 mod keyboard_tests;
 pub mod screens;
+pub mod snapshot;
 
 pub use app::{App, run};
 pub use featherclip_core::ocr_languages::Language as OcrLanguage;
@@ -124,6 +125,9 @@ pub trait Platform: Sized + 'static {
     fn copy(&self, clip: Clip) -> Result<(), &'static str>;
     /// Copies a clip without recording it again (received from another device, OCR text).
     fn copy_quietly(&self, clip: Clip) -> Result<(), &'static str>;
+    /// Clears the clipboard if it still holds one of these texts (private text whose time
+    /// is up).
+    fn clear_private_text(&self, _texts: &[String]) {}
     /// Copies a clip and removes it from the history once something pastes it.
     fn cut(&self, id: i32, clip: Clip) -> Result<(), &'static str>;
     /// Closes the history window, then pastes `clip` once into the app that had focus.

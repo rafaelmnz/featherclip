@@ -17,6 +17,8 @@ pub fn image_clip(width: u32, height: u32, pixels: &[u8], name: Option<String>) 
     let mut png = Vec::new();
     PngEncoder::new(&mut png).write_image(pixels, width, height, ExtendedColorType::Rgba8)?;
     let clip = Clip {
+        private: false,
+        keep: None,
         kind: Kind::Image,
         body: name.unwrap_or_else(|| {
             crate::history::screenshot_name(crate::history::now_seconds())

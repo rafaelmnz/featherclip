@@ -60,7 +60,7 @@ object Clipboard {
             val png = Native.data("clipboardImage") ?: return
             writeImage(context, png, remote = true)
         } else {
-            writeText(context, event.optString("text"), remote = true)
+            writeText(context, event.optString("text"), remote = true, sensitive = event.optBoolean("private"))
         }
     }
 
@@ -68,7 +68,7 @@ object Clipboard {
         if (text.isEmpty()) return
         val clip = ClipData.newPlainText("FeatherClip", text)
         if (remote) describe(clip) else markOnly(clip)
-        // Sensitive text (pairing codes) is hidden in the system clipboard preview.
+        // Sensitive text (pairing codes, private text) is hidden in the system clipboard preview.
         if (sensitive) clip.description.extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
         lastSeen = digest(text.toByteArray())
         runCatching { manager(context).setPrimaryClip(clip) }
@@ -102,11 +102,11 @@ object Clipboard {
         if (clip.itemCount == 0) return false
         val description = clip.description
         if (description.extras?.getBoolean(MARKER, false) == true) return false
-        if (description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true) {
-            return false // Passwords and one-time codes stay out of the history.
-        }
+        // Passwords and one-time codes are kept as private text (hidden, removed after a while).
+        val sensitive = description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
         val item = clip.getItemAt(0)
         val uri = item.uri
+        if (sensitive && uri != null) return false
         if (uri != null && (0 until description.mimeTypeCount).any { description.getMimeType(it).startsWith("image/") }) {
             if (!Images.hasReadGrant(context, uri)) return false
             val bytes = Images.read(context, uri) ?: return false
@@ -121,6 +121,8 @@ object Clipboard {
         val key = digest(text.toByteArray())
         if (key == lastSeen) return false
         lastSeen = key
-        return runCatching { Native.obj("captureText", "text" to text).optBoolean("added") }.getOrDefault(false)
+        val added = runCatching { Native.obj("captureText", "text" to text, "private" to sensitive).optBoolean("added") }.getOrDefault(false)
+        if (added && sensitive) PrivateClips.schedule(context)
+        return added
     }
 }

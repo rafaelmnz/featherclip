@@ -1,35 +1,51 @@
 # FeatherClip
 
 A clipboard history that syncs between your own devices, end-to-end encrypted, with no
-server in between. It runs on Linux, macOS and Android.
+server and no account. It runs on Windows, macOS, Linux and Android, and it's tiny: native
+Rust with no Electron, no web view and no Java runtime on the desktop.
 
-![History window](docs/design/screens/history-light.png)
+![History window](docs/screenshots/history-light.png)
 
-## What it does
+## Highlights
 
-- Keeps everything you copy: text, links (with previews), images and files. Pin, search
-  and filter by kind.
-- Opens the history with a shortcut (on macOS, hold ⌘V) or from the top bar icon, and
-  pastes the chosen clip into the app you were in.
-- Reads text in images (Tesseract on Linux, Apple Vision on macOS), so screenshots are
-  searchable and Copy text works on them.
-- Emoji and symbol pickers, searchable by name, with a "Most recent" row.
-- Syncs with your paired devices on the local network or over the internet. To pair, type
-  the 8-character code one device shows (or scan its QR code) on the other, then allow it;
-  everything is encrypted end to end and no account or server is needed.
-- Light and dark themes; the same interface on every desktop platform.
+- **Very lightweight.** On Windows, Task Manager shows about 3 MB while FeatherClip waits
+  in the tray. A 24 MB app on macOS, a 32 MB binary on Linux.
+- **Every kind of clip.** Text, links with previews, images and files. Pin, search and
+  filter by kind; the text in images is recognized, so screenshots are searchable too.
+- **Opens where you work.** Win+V on Windows, Super+V on Linux, hold ⌘V on macOS, or the
+  tray / top-bar icon. Pick a clip and it's pasted into the app you were in. Drag clips
+  out into other apps.
+- **Syncs with no server.** Pair two devices by typing an 8-character code or scanning a QR
+  code. Pair A with B and later B with C, and A and C find each other too. On the same
+  network devices talk directly; elsewhere they connect peer to peer over the internet.
+- **Careful with passwords.** Text that password managers mark as private is hidden in
+  the history, never indexed, kept on this device unless you allow syncing it, and
+  removed after 1 minute, 5 minutes, 1 hour, 1 day, or kept, as you choose.
+- **One-time codes on Android.** Optional: when a text message brings a sign-in code,
+  FeatherClip copies just the code and clears it after 10 minutes.
+- **Emoji and symbol pickers**, searchable by name, with a "Most recent" row.
+- **Light and dark**, and the same interface on every desktop platform.
 
 | | |
 |---|---|
-| ![Settings](docs/design/screens/settings-dark.png) | ![Devices](docs/design/screens/devices-light.png) |
+| ![Devices](docs/screenshots/devices-light.png) | ![Settings](docs/screenshots/settings-dark.png) |
+| ![Join a device](docs/screenshots/join-light.png) | ![Pairing](docs/screenshots/pairing-dark.png) |
+| ![Appearance](docs/screenshots/appearance-light.png) | ![Text recognition](docs/screenshots/ocr-dark.png) |
+
+![History window, dark](docs/screenshots/history-dark.png)
 
 ## Why it's different
 
-**Light on memory.** FeatherClip is native Rust with a Slint interface: no Electron, no
-web view, no Java runtime on the desktop. On macOS the whole app is 24 MB on disk, and
-after an hour of use with a full history it used 72 MB of memory and 0.4% CPU. On a
-Linux laptop (GNOME, arm64) it settles at about 80 MB. The
-emoji and symbol pickers only draw the rows on screen, and large images are refused
+**Light on memory.** FeatherClip is native Rust with a Slint interface, drawn by its own
+small software renderer. Measured on real machines in daily use:
+
+| Platform | Memory | How it was measured |
+|---|---|---|
+| Windows 11 on Arm (Snapdragon X Elite) | 3.2 MB in Task Manager (private working set), 20 MB working set with shared system libraries | Task Manager and `Get-Process`, idle in the tray |
+| macOS (Apple silicon) | 38 MB resident, 79 MB footprint | `ps` and `footprint`, after 90 minutes |
+| Linux (GNOME, arm64) | 60 MB private, 100 MB resident | `/proc/<pid>/status`, 30 minutes after start |
+
+The emoji and symbol pickers only draw the rows on screen, and large images are refused
 before decoding (about 12.5 megapixels at most), so a huge paste can't fill memory.
 
 **Easy on the battery.** Nothing polls in a tight loop while you're idle:
@@ -74,6 +90,7 @@ Get the latest build from [Releases](../../releases):
 
 | Platform | File | Needs |
 |---|---|---|
+| Windows 11 on Arm (Snapdragon) | `FeatherClip-<version>-windows-arm64-setup.exe` or the portable `.zip` | Installs per user, no admin rights. Win+V opens the history |
 | Linux (Ubuntu 22.04 or newer, GNOME) | `featherclip_<version>_arm64.deb` | `sudo apt install ./featherclip_<version>_arm64.deb` |
 | macOS (Apple silicon) | `FeatherClip-<version>-macos-arm64.dmg` | macOS 14 or newer. Self-signed: right-click › Open the first time, then allow Accessibility for pasting and hold ⌘V |
 | Android (arm64) | `FeatherClip-<version>-android-arm64.apk` | Android 12 or newer |
@@ -89,7 +106,7 @@ platform. A clean build of the Linux package matches the released one byte for b
 |---|---|
 | `native/core` | Rust core: history store, sync, pairing, encryption, previews |
 | `native/desktop` | Shared desktop app and the Slint interface (`ui/featherclip.slint`) |
-| `native/linux`, `native/macos` | The platform layers |
+| `native/linux`, `native/macos`, `native/windows` | The platform layers |
 | `android` | Android app (Kotlin, Compose) on top of the core |
 | `assets/icon` | Icon artwork |
 | `tools`, `build` | Build, packaging and icon scripts |

@@ -13,7 +13,6 @@ use std::{
     fs,
     io::{self, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -238,12 +237,17 @@ impl Peer {
 }
 
 const MAX_ADDRESSES: usize = 8;
+const MAX_FORGOTTEN: usize = 64;
 
 #[derive(Deserialize, Serialize)]
 struct Configuration {
     private: Key,
     public: Key,
     peers: Vec<Peer>,
+    /// Devices the person forgot here: never added back by another device's introduction
+    /// (only by pairing with them again).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    forgotten: Vec<Key>,
 }
 
 struct State {
@@ -257,7 +261,7 @@ impl State {
             Ok(data) => {
                 // The file holds the device's private key: tighten files copied
                 // in or written by older versions.
-                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+                let _ = crate::private_fs::set_mode(path, 0o600);
                 Ok(Self {
                     path: path.into(),
                     configuration: serde_json::from_slice(&data)?,
@@ -271,6 +275,7 @@ impl State {
                         private,
                         public,
                         peers: Vec::new(),
+                        forgotten: Vec::new(),
                     },
                 };
                 state.save()?;
@@ -284,8 +289,7 @@ impl State {
         let mut file = tempfile::NamedTempFile::new_in(
             self.path.parent().ok_or("Invalid device profile path")?,
         )?;
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o600))?;
+        crate::private_fs::set_file_mode(file.as_file(), 0o600)?;
         file.write_all(&serde_json::to_vec(&self.configuration)?)?;
         file.as_file().sync_all()?;
         file.persist(&self.path)?;
@@ -310,6 +314,7 @@ impl State {
         let mut address = source;
         address.set_ip(source.ip().to_canonical());
         address.set_port(identity.port);
+        self.configuration.forgotten.retain(|key| *key != identity.public);
         self.update(|peers| {
             peers.retain(|peer| peer.identity.public != identity.public);
             peers.push(Peer { identity, address, addresses: Vec::new(), internet: None });
@@ -317,7 +322,64 @@ impl State {
     }
 
     fn forget(&mut self, id: &str) -> Result<Vec<Peer>> {
+        if let Some(peer) = self.configuration.peers.iter().find(|peer| peer.id() == id) {
+            let key = peer.identity.public;
+            let forgotten = &mut self.configuration.forgotten;
+            forgotten.retain(|known| *known != key);
+            forgotten.push(key);
+            if forgotten.len() > MAX_FORGOTTEN {
+                forgotten.remove(0);
+            }
+        }
         self.update(|peers| peers.retain(|peer| peer.id() != id))
+    }
+
+    /// Adds the devices a paired device introduced (the ones it is paired with), so that
+    /// pairing A with B and later B with C lets A and C sync too. Returns whether any
+    /// device was added.
+    fn introduce(&mut self, introductions: Vec<Introduction>) -> Result<Option<Vec<Peer>>> {
+        let own = self.configuration.public;
+        let mut added = Vec::new();
+        for introduction in introductions.into_iter().take(MAX_PEERS) {
+            let key = introduction.identity.public;
+            let known = self.configuration.peers.iter().chain(added.iter()).any(|peer: &Peer| peer.identity.public == key);
+            if key == own || known || self.configuration.forgotten.contains(&key) || !introduction.identity.valid() {
+                continue;
+            }
+            let port = introduction.identity.port;
+            let mut addresses: Vec<SocketAddr> = introduction
+                .addresses
+                .into_iter()
+                .map(|mut address| {
+                    address.set_ip(address.ip().to_canonical());
+                    address.set_port(port);
+                    address
+                })
+                .filter(|address| (cfg!(test) || !address.ip().is_loopback()) && !address.ip().is_unspecified())
+                .take(MAX_ADDRESSES)
+                .collect();
+            addresses.dedup();
+            let address = if addresses.is_empty() {
+                SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+            } else {
+                addresses.remove(0)
+            };
+            added.push(Peer {
+                identity: introduction.identity,
+                address,
+                addresses,
+                internet: introduction.internet.as_deref().and_then(unhex),
+            });
+        }
+        if added.is_empty() {
+            return Ok(None);
+        }
+        let room = MAX_PEERS.saturating_sub(self.configuration.peers.len());
+        added.truncate(room);
+        if added.is_empty() {
+            return Ok(None);
+        }
+        self.update(|peers| peers.extend(added)).map(Some)
     }
 }
 
@@ -1638,6 +1700,8 @@ fn finish_join(
     if let Some(hello) = response.reach {
         let _ = apply_hello(shared, remote, hello, notify);
     }
+    // Introduce the new device to the ones already paired here, and them to it.
+    hub.announce();
     Ok((
         PairedDevice {
             name,
@@ -1873,8 +1937,11 @@ fn accept(
     match kind.as_str() {
         "hello" => {
             let hello: Hello = serde_json::from_slice(&channel.receive(MAX_HELLO_BYTES)?)?;
-            apply_hello(shared, remote, hello, notify)?;
+            let introduced = apply_hello(shared, remote, hello, notify)?;
             channel.send(&serde_json::to_vec(&own_hello(hub, &own.name))?)?;
+            if introduced {
+                hub.kick_all(None);
+            }
         }
         // FeatherClip 0.6.0 and earlier.
         "name" => {
@@ -1944,15 +2011,47 @@ struct Hello {
     addresses: Vec<SocketAddr>,
     #[serde(default)]
     internet: Option<String>,
+    /// The other devices this one is paired with (FeatherClip 0.9 and later).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    devices: Vec<Introduction>,
+}
+
+/// A paired device, as introduced to the other paired devices.
+#[derive(Clone, Deserialize, Serialize)]
+struct Introduction {
+    #[serde(flatten)]
+    identity: Identity,
+    #[serde(default)]
+    addresses: Vec<SocketAddr>,
+    #[serde(default)]
+    internet: Option<String>,
 }
 
 const MAX_HELLO_BYTES: usize = 4096;
+/// Room left for introductions in a hello (older versions read at most MAX_HELLO_BYTES).
+const MAX_INTRODUCTIONS_BYTES: usize = 3200;
 
 fn own_hello(hub: &Hub, name: &str) -> Hello {
+    let peers = hub.shared.lock().unwrap().configuration.peers.clone();
+    let mut devices = Vec::new();
+    let mut size = 0;
+    for peer in peers {
+        let introduction = Introduction {
+            addresses: peer.candidates().into_iter().filter(|a| !a.ip().is_unspecified()).take(3).collect(),
+            internet: peer.internet.as_ref().map(|key| hex(key)),
+            identity: peer.identity,
+        };
+        size += serde_json::to_vec(&introduction).map_or(usize::MAX / 2, |bytes| bytes.len() + 1);
+        if size > MAX_INTRODUCTIONS_BYTES {
+            break;
+        }
+        devices.push(introduction);
+    }
     Hello {
         name: name.to_owned(),
         addresses: advertised_addresses(hub.port),
         internet: Some(hex(&relay::endpoint_id(&hub.private))),
+        devices,
     }
 }
 
@@ -1983,10 +2082,28 @@ fn unhex(text: &str) -> Option<Key> {
     bytes.try_into().ok()
 }
 
-fn apply_hello(shared: &Shared, remote: Key, hello: Hello, notify: &Notify) -> Result<()> {
+/// Applies a paired device's hello. Returns whether it introduced devices new here.
+fn apply_hello(shared: &Shared, remote: Key, mut hello: Hello, notify: &Notify) -> Result<bool> {
     if !valid_name(&hello.name) {
         return Err("The peer supplied an invalid device name".into());
     }
+    let introductions = std::mem::take(&mut hello.devices);
+    let introduced = {
+        let mut state = shared.lock().unwrap();
+        if state.configuration.peers.iter().any(|peer| peer.identity.public == remote) {
+            state.introduce(introductions)?
+        } else {
+            None
+        }
+    };
+    if let Some(peers) = &introduced {
+        notify(Event::Paired(peers.clone()));
+    }
+    update_from_hello(shared, remote, hello, notify)?;
+    Ok(introduced.is_some())
+}
+
+fn update_from_hello(shared: &Shared, remote: Key, hello: Hello, notify: &Notify) -> Result<()> {
     let peers = {
         let mut state = shared.lock().unwrap();
         let index = state
@@ -2035,7 +2152,10 @@ fn exchange_hellos(hub: &Arc<Hub>, own: &Mutex<Identity>) {
             channel.send(b"hello")?;
             channel.send(&serde_json::to_vec(&own_hello(hub, &name))?)?;
             let hello: Hello = serde_json::from_slice(&channel.receive(MAX_HELLO_BYTES)?)?;
-            apply_hello(&hub.shared, peer.identity.public, hello, hub.notify.as_ref())
+            if apply_hello(&hub.shared, peer.identity.public, hello, hub.notify.as_ref())? {
+                hub.kick_all(None);
+            }
+            Ok(())
         })();
         // Offline devices hear it the next time this device's addresses change or it starts.
         let _ = result;
@@ -2268,6 +2388,83 @@ mod tests {
         });
         assert!(peers.is_empty());
         assert!(State::open(&client_path)?.configuration.peers.is_empty());
+        Ok(())
+    }
+
+    /// Pairing A with B and then C with B lets A and C sync with each other; a device
+    /// forgotten on A is not brought back by B.
+    #[test]
+    fn devices_paired_through_another_device_sync() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let start = |name: &str| -> Result<(Devices, mpsc::Receiver<Event>, Store, PathBuf, u16)> {
+            let directory = root.path().join(name);
+            fs::create_dir_all(&directory)?;
+            let store = Store::open(&directory.join("history.sqlite3"))?;
+            let port = unused_port();
+            let (sender, receiver) = mpsc::channel();
+            let devices = Devices::listen(
+                &directory.join("devices.json"),
+                name,
+                port,
+                Options::from_store(&store),
+                Arc::new(move |event| {
+                    let _ = sender.send(event);
+                }),
+            )?;
+            Ok((devices, receiver, store, directory.join("devices.json"), port))
+        };
+        let (a, a_rx, a_store, a_path, _) = start("Alpha")?;
+        let (b, b_rx, _b_store, _, b_port) = start("Bravo")?;
+        let (c, c_rx, c_store, c_path, _) = start("Charlie")?;
+        let b_address: SocketAddr = (Ipv4Addr::LOCALHOST, b_port).into();
+        let pair = |joining: &Devices, joining_rx: &mpsc::Receiver<Event>| {
+            b.request(Request::OpenPairing).unwrap();
+            let code = event(&b_rx, |event| match event {
+                Event::PairingCode { code, .. } => Some(code),
+                _ => None,
+            });
+            joining.request(Request::JoinAddress { address: b_address.to_string(), code }).unwrap();
+            event(&b_rx, |event| matches!(event, Event::AskAllow(Some(_))).then_some(()));
+            b.request(Request::Allow(true)).unwrap();
+            event(joining_rx, |event| match event {
+                Event::PairResult(result) => Some(result),
+                _ => None,
+            })
+            .unwrap();
+        };
+        pair(&a, &a_rx);
+        pair(&c, &c_rx);
+        let names = |path: &Path| -> Vec<String> {
+            let mut names: Vec<String> = State::open(path).unwrap().configuration.peers.iter().map(|peer| peer.name().to_owned()).collect();
+            names.sort();
+            names
+        };
+        let wait_for = |path: &Path, expected: &[&str]| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while names(path) != expected {
+                assert!(Instant::now() < deadline, "{:?} has {:?}", path, names(path));
+                thread::sleep(Duration::from_millis(100));
+            }
+        };
+        wait_for(&a_path, &["Bravo", "Charlie"]);
+        wait_for(&c_path, &["Alpha", "Bravo"]);
+
+        a_store.capture(&Clip::text("Straight from Alpha".into()))?;
+        a.changed();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while c_store.search("Straight", None)?.is_empty() {
+            assert!(Instant::now() < deadline, "the clip never reached Charlie");
+            thread::sleep(Duration::from_millis(100));
+        }
+        while c_rx.try_recv().is_ok() {}
+
+        let charlie = State::open(&c_path)?.configuration.public;
+        a.request(Request::Forget(hex(&charlie)))?;
+        wait_for(&a_path, &["Bravo"]);
+        b.rename("Bravo 2")?;
+        wait_for(&a_path, &["Bravo 2"]);
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(names(&a_path), ["Bravo 2"]);
         Ok(())
     }
 

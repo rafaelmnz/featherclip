@@ -7,7 +7,7 @@ publish = false
 # Headless renderer that draws the FeatherClip windows with sample data, so UI changes can be
 # reviewed as PNGs without a desktop session. Not shipped.
 [dependencies]
-slint = { version = "=1.19.1", default-features = false, features = ["std", "renderer-software", "software-renderer-systemfonts", "compat-1-2", "system-tray", "backend-winit"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "renderer-software", "software-renderer-systemfonts", "compat-1-2", "system-tray", "backend-winit", "unstable-fontique-012"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

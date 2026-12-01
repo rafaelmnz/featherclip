@@ -296,7 +296,7 @@ private fun TextBody(state: AppState, item: ClipItem) {
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(12.dp))
-        T(if (item.chars == 1L) "1 character" else "${item.chars} characters", 12.5.sp, FontWeight.Medium, fc.muted)
+        T(if (item.private) "Private · hidden" else if (item.chars == 1L) "1 character" else "${item.chars} characters", 12.5.sp, FontWeight.Medium, fc.muted)
     }
 }
 

@@ -65,6 +65,26 @@ Development aids: `FEATHERCLIP_DATA_DIR=<folder>` (separate data), `FEATHERCLIP_
 `build/step2/windows.swift`, `build/step3/*.swift` and `build/step6/mouse.swift` are the
 small tools used to test windows, keys, holds and drags (`swiftc -O x.swift -o x`).
 
+## Windows (installer and zip, Arm64, Windows 11)
+
+Cross-compiled on a Mac (Apple silicon); nothing is built on the Windows PC.
+
+```sh
+brew install llvm lld makensis
+cargo install cargo-xwin --locked        # downloads the MSVC CRT and Windows SDK on first use
+rustup target add aarch64-pc-windows-msvc
+./tools/build-windows.sh
+```
+
+This writes `native/dist/FeatherClip-<version>-windows-arm64-setup.exe` (per-user installer, no
+admin rights) and `native/dist/FeatherClip-<version>-windows-arm64.zip` (portable). For checks,
+`tools/cargo-windows.sh` runs any cargo command for the Windows target, for example
+`tools/cargo-windows.sh clippy --locked -p featherclip-windows --all-targets -- -D warnings`
+(run from `native/`). It sets clang-cl, lld-link, llvm-lib and llvm-rc, links the C runtime
+statically, and passes the SDK headers in a form both clang and clang-cl read (ring builds its
+C code with plain clang on Arm64 Windows). `makensis` needs a UTF-8 locale (the script sets it).
+The files are not code-signed, so SmartScreen asks once. Icon: `node tools/icons/render-icons.js --windows`.
+
 ## Android (APK, arm64, Android 12 and newer)
 
 ```sh

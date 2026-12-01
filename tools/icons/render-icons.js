@@ -1,7 +1,7 @@
 // Renders FeatherClip's icons from the two source SVGs in assets/icon, which are used as
 // they are (never edited): featherclip.svg (app icon) and featherclip-topbar.svg (top bar,
-// notification and monochrome icon). Usage: node tools/icons/render-icons.js [--macos]
-// (--macos renders only native/macos/FeatherClip.icns).
+// notification and monochrome icon). Usage: node tools/icons/render-icons.js [--macos | --windows]
+// (--macos renders only native/macos/FeatherClip.icns; --windows only native/windows/FeatherClip.ico).
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -43,6 +43,46 @@ const page = (svg, canvas, size, background = 'transparent') => `<html><body sty
     require('child_process').execFileSync('iconutil', ['-c', 'icns', '-o', out, iconset]);
     fs.rmSync(path.dirname(iconset), { recursive: true });
     console.log(path.relative(root, out));
+    return;
+  }
+  if (process.argv.includes('--windows')) {
+    // Windows: the app icon at every size Explorer and the taskbar ask for, and the top-bar
+    // mark for the notification area (tray) in white (dark taskbar) and near-black (light
+    // taskbar), as macOS tints its template image. Each is one .ico of PNG entries.
+    const os = require('os');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'featherclip-'));
+    async function ico(out, svg, sizes) {
+      const images = [];
+      for (const size of sizes) {
+        const file = path.join(folder, `${path.basename(out)}-${size}.png`);
+        await png(file, svg, size, size);
+        images.push(fs.readFileSync(file));
+      }
+      const header = Buffer.alloc(6 + 16 * sizes.length);
+      header.writeUInt16LE(0, 0);
+      header.writeUInt16LE(1, 2);
+      header.writeUInt16LE(sizes.length, 4);
+      let offset = header.length;
+      sizes.forEach((size, index) => {
+        const entry = 6 + 16 * index;
+        header.writeUInt8(size >= 256 ? 0 : size, entry);
+        header.writeUInt8(size >= 256 ? 0 : size, entry + 1);
+        header.writeUInt16LE(1, entry + 4);
+        header.writeUInt16LE(32, entry + 6);
+        header.writeUInt32LE(images[index].length, entry + 8);
+        header.writeUInt32LE(offset, entry + 12);
+        offset += images[index].length;
+      });
+      fs.writeFileSync(out, Buffer.concat([header, ...images]));
+      console.log(path.relative(root, out));
+    }
+    const windows = path.join(root, 'native/windows');
+    await ico(path.join(windows, 'FeatherClip.ico'), main, [16, 20, 24, 32, 40, 48, 64, 256]);
+    const traySizes = [16, 20, 24, 32, 40, 48];
+    await ico(path.join(windows, 'tray-dark-taskbar.ico'), topbar, traySizes);
+    await ico(path.join(windows, 'tray-light-taskbar.ico'), topbar.replaceAll('#FFFFFF', '#1F1F1F'), traySizes);
+    await browser.close();
+    fs.rmSync(folder, { recursive: true });
     return;
   }
   // Linux: window, sidebar and /usr/share/pixmaps icon; GNOME top bar (tray) icon.

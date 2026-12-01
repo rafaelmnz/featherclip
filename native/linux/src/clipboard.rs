@@ -35,6 +35,8 @@ enum Action {
     Copy(Clip),
     Cut(i32, Clip),
     CopyQuietly(Clip),
+    /// Clears the clipboard if it holds one of these texts (expired private text).
+    ClearIfHolding(Vec<String>),
     Insert {
         clip: Clip,
         target: Option<PasteTarget>,
@@ -248,6 +250,11 @@ impl ClipboardService {
                             emit(EventMessage::Status(error.to_string()));
                         }
                     }
+                    Action::ClearIfHolding(texts) => {
+                        if clipboard.get_text().is_ok_and(|text| texts.contains(&text)) {
+                            let _ = clipboard.clear();
+                        }
+                    }
                     Action::Insert {
                         clip,
                         target,
@@ -324,6 +331,10 @@ impl ClipboardService {
 
     pub fn copy_quietly(&self, clip: Clip) -> Result<(), &'static str> {
         self.send(Action::CopyQuietly(clip))
+    }
+
+    pub fn clear_if_holding(&self, texts: Vec<String>) {
+        let _ = self.send(Action::ClearIfHolding(texts));
     }
 
     pub fn insert(
@@ -468,20 +479,27 @@ struct CaptureState {
 }
 
 impl CaptureState {
+    /// Whether to record this clipboard content: `Some(private)`, or `None` to skip it.
+    /// New content offered with the password-manager hint is recorded as private text;
+    /// FeatherClip's own quiet writes (which carry the same hint) are skipped.
     fn observe(
         &mut self,
         content: blake3::Hash,
         exclusion_hint: impl FnOnce() -> Option<bool>,
-    ) -> bool {
+    ) -> Option<bool> {
         let repeated = self.last == Some(content);
         if repeated && !self.quiet {
-            return false;
+            return None;
         }
-        // Keep a quiet write suppressed if the source cannot answer. A new payload
-        // from an app that does not advertise its offer types remains recordable.
-        self.quiet = exclusion_hint().unwrap_or(repeated && self.quiet);
+        if repeated {
+            // Still our quiet write, unless an app copied the same content without the
+            // hint. Keep it suppressed if the source cannot answer.
+            self.quiet = exclusion_hint().unwrap_or(true);
+            return (!self.quiet).then_some(false);
+        }
         self.last = Some(content);
-        !self.quiet
+        self.quiet = false;
+        Some(exclusion_hint() == Some(true))
     }
 }
 
@@ -563,13 +581,16 @@ fn read_clipboard(
             clipboard_digest(Kind::Text, text.as_bytes()),
             exclusion_hint,
         );
-        return Ok(changed.then(|| Clip::text(text)));
+        return Ok(changed.map(|private| {
+            if private { Clip::private_text(text, None) } else { Clip::text(text) }
+        }));
     }
     if let Ok(image) = clipboard.get_image() {
         if image.bytes.len() > MAX_IMAGE_BYTES || image.width == 0 || image.height == 0 {
             return Err("Clipboard image exceeds the 48 MiB limit".into());
         }
-        if !capture.observe(clipboard_digest(Kind::Image, &image.bytes), exclusion_hint) {
+        // Images marked private are not kept.
+        if capture.observe(clipboard_digest(Kind::Image, &image.bytes), exclusion_hint) != Some(false) {
             return Ok(None);
         }
         return image_clip(image.width as u32, image.height as u32, &image.bytes, None)
@@ -716,24 +737,25 @@ mod tests {
             last: Some(full),
             quiet: true,
         };
-        assert!(!capture.observe(full, || Some(true)));
-        assert!(!capture.observe(full, || None));
-        assert!(capture.observe(full, || Some(false)));
-        assert!(!capture.observe(full, || panic!("the quiet offer was replaced")));
+        assert_eq!(capture.observe(full, || Some(true)), None);
+        assert_eq!(capture.observe(full, || None), None);
+        assert_eq!(capture.observe(full, || Some(false)), Some(false));
+        assert_eq!(capture.observe(full, || panic!("the quiet offer was replaced")), None);
 
         let mut capture = CaptureState {
             last: Some(full),
             quiet: true,
         };
-        assert!(capture.observe(partial, || None));
+        assert_eq!(capture.observe(partial, || None), Some(false));
     }
 
     #[test]
-    fn a_new_hinted_offer_is_skipped_until_copied_without_the_hint() {
+    fn a_new_hinted_offer_is_recorded_once_as_private() {
         let content = clipboard_digest(Kind::Text, b"private text");
         let mut capture = CaptureState::default();
-        assert!(!capture.observe(content, || Some(true)));
-        assert!(!capture.observe(content, || None));
-        assert!(capture.observe(content, || Some(false)));
+        assert_eq!(capture.observe(content, || Some(true)), Some(true));
+        assert_eq!(capture.observe(content, || panic!("already recorded")), None);
+        let other = clipboard_digest(Kind::Text, b"plain text");
+        assert_eq!(capture.observe(other, || Some(false)), Some(false));
     }
 }

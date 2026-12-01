@@ -19,6 +19,8 @@ data class ClipItem(
     val fileSize: Long,
     val fileReady: Boolean,
     val fileType: String,
+    /** Private text (passwords, one-time codes): `text` is a mask. */
+    val private: Boolean = false,
 ) {
     val extension: String
         get() = text.substringAfterLast('.', "").uppercase().take(5)
@@ -40,6 +42,7 @@ data class ClipItem(
             fileSize = json.optLong("fileSize"),
             fileReady = json.optBoolean("fileReady"),
             fileType = json.optString("fileType"),
+            private = json.optBoolean("private"),
         )
 
         fun list(array: JSONArray) = (0 until array.length()).map { from(array.getJSONObject(it)) }

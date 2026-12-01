@@ -89,8 +89,23 @@ impl Pasteboard {
             if quiet {
                 pasteboard.setData_forType(Some(&NSData::new()), &NSString::from_str(TRANSIENT));
             }
+            if clip.private {
+                // Other clipboard managers keep private text out of their history too.
+                pasteboard.setData_forType(Some(&NSData::new()), &NSString::from_str(CONCEALED));
+            }
             Ok(())
         })
+    }
+
+    /// Clears the pasteboard if it still holds one of these texts.
+    pub fn clear_if_holding(&self, texts: &[String]) {
+        autoreleasepool(|_| {
+            let pasteboard = NSPasteboard::generalPasteboard();
+            let current = pasteboard.stringForType(unsafe { NSPasteboardTypeString }).map(|text| text.to_string());
+            if current.is_some_and(|current| texts.contains(&current)) {
+                pasteboard.clearContents();
+            }
+        });
     }
 }
 
@@ -99,15 +114,20 @@ fn read(pasteboard: &NSPasteboard) -> Result<Option<Clip>, String> {
         .types()
         .map(|types| types.iter().map(|kind| kind.to_string()).collect())
         .unwrap_or_default();
-    if types.iter().any(|kind| [CONCEALED, TRANSIENT, AUTO_GENERATED, FILE_URL].contains(&kind.as_str())) {
+    if types.iter().any(|kind| [TRANSIENT, AUTO_GENERATED, FILE_URL].contains(&kind.as_str())) {
         return Ok(None);
     }
+    // Password managers mark what they copy as concealed: kept as private text only.
+    let concealed = types.iter().any(|kind| kind == CONCEALED);
     let string = |kind: &NSPasteboardType| pasteboard.stringForType(kind).map(|text| text.to_string());
     if let Some(text) = string(unsafe { NSPasteboardTypeString }).filter(|text| !text.is_empty()) {
         if text.len() > MAX_TEXT_BYTES {
             return Err("Clipboard text exceeds the 8 MiB limit".into());
         }
-        return Ok(Some(Clip::text(text)));
+        return Ok(Some(if concealed { Clip::private_text(text, None) } else { Clip::text(text) }));
+    }
+    if concealed {
+        return Ok(None);
     }
     if let Some(html) = string(unsafe { NSPasteboardTypeHTML }) {
         if html.len() > MAX_TEXT_BYTES {

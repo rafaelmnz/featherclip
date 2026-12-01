@@ -41,6 +41,7 @@ class FeatherApp : Application() {
             }, Images.VIEWER_LIFETIME)
             Ocr.start(context.applicationContext)
             Screenshots.update(context)
+            PrivateClips.schedule(context)
         }
 
         private fun pump(context: Context) {
@@ -69,6 +70,7 @@ class FeatherApp : Application() {
                     "changed" -> {
                         FeatherService.refresh(context)
                         Ocr.wake()
+                        PrivateClips.schedule(context)
                     }
                     "paired" -> FeatherService.refresh(context)
                 }

@@ -116,6 +116,8 @@ pub fn add(store: &Store, source: &Path, display_name: Option<&str>) -> Result<b
         None => source.to_path_buf(),
     };
     let clip = Clip {
+        private: false,
+        keep: None,
         kind: Kind::File,
         search_text: search_text(&name, &destination),
         body: name,
@@ -314,7 +316,8 @@ impl Utf8Prefix for std::result::Result<&str, std::str::Utf8Error> {
 }
 
 
-#[cfg(test)]
+// The test makes a symlink (Unix only).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

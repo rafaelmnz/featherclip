@@ -94,7 +94,7 @@ fn forward(event: Event) {
             if let Some(image) = clip.image {
                 *CLIPBOARD_IMAGE.lock().unwrap() = Some(image);
             }
-            json!({"type": "clipboard", "kind": kind, "text": clip.body})
+            json!({"type": "clipboard", "kind": kind, "text": clip.body, "private": clip.private})
         }
         Event::Transfer {
             uid,
@@ -229,7 +229,8 @@ fn history(engine: &Engine, request: &Value) -> Result<Value> {
         items.push(json!({
             "id": row.id,
             "uid": row.uid,
-            "kind": row.kind.key(),
+            "private": row.private,
+            "kind": if row.private { "text" } else { row.kind.key() },
             "text": row.text,
             "pinned": row.pinned,
             "savedAt": row.saved_at,
@@ -249,6 +250,7 @@ fn history(engine: &Engine, request: &Value) -> Result<Value> {
 
 fn clip_json(clip: &Clip) -> Value {
     json!({
+        "private": clip.private,
         "kind": clip.kind.key(),
         "body": clip.body,
         "searchText": clip.search_text,
@@ -281,6 +283,10 @@ fn preference_keys() -> &'static [(&'static str, &'static str)] {
         ("sync-port", "24940"),
         ("text-clip-limit", "8"),
         ("image-clip-limit", "48"),
+        (featherclip_core::history::PRIVATE_SYNC, "0"),
+        (featherclip_core::history::PRIVATE_KEEP, "60"),
+        // Copy one-time codes from text messages (off until the person turns it on).
+        ("otp-copy", "0"),
     ]
 }
 
@@ -308,6 +314,7 @@ fn set_preference(engine: &mut Engine, key: &str, value: &str) -> Result<()> {
     };
     match key {
         "autostart" | "screenshots" | "sync-sound" | "cleanup-age" | "cleanup-size" | "clear-phone-clipboard"
+        | "otp-copy" | featherclip_core::history::PRIVATE_SYNC
         | devices::INTERNET_PREFERENCE | storage::CLEANUP_EVERYWHERE => {
             if !matches!(value, "0" | "1") {
                 return Err("Invalid switch value".into());
@@ -321,6 +328,13 @@ fn set_preference(engine: &mut Engine, key: &str, value: &str) -> Result<()> {
         }
         "auto-ocr" => engine.store.set_auto_ocr(value == "1")?,
         "keep-images-days" => engine.store.set_value(key, &numeric(1, 365)?.to_string())?,
+        featherclip_core::history::PRIVATE_KEEP => {
+            let seconds = numeric(0, 86_400)?;
+            if !featherclip_core::history::PRIVATE_KEEP_CHOICES.contains(&seconds) {
+                return Err("Value out of range".into());
+            }
+            engine.store.set_value(key, &seconds.to_string())?;
+        }
         "storage-limit" => engine.store.set_value(key, &numeric(64, 8192)?.to_string())?,
         "storage-free" => engine.store.set_value(key, &numeric(5, 90)?.to_string())?,
         "theme-mode" => engine.store.set_value(key, &numeric(0, 2)?.to_string())?,
@@ -351,10 +365,10 @@ fn set_preference(engine: &mut Engine, key: &str, value: &str) -> Result<()> {
         }
         _ => return Err(format!("Unknown setting {key}").into()),
     }
-    if matches!(key, "cleanup-age" | "cleanup-size" | "keep-images-days" | "storage-limit" | "storage-free") {
-        if storage::cleanup(&engine.store)? > 0 {
-            changed(engine);
-        }
+    if matches!(key, "cleanup-age" | "cleanup-size" | "keep-images-days" | "storage-limit" | "storage-free")
+        && storage::cleanup(&engine.store)? > 0
+    {
+        changed(engine);
     }
     Ok(())
 }
@@ -470,6 +484,27 @@ fn dispatch(request: &Value) -> Result<Value> {
                 }
                 value
             }
+            // A text message arrived: when Settings › Copy one-time codes is on and it holds a
+            // code, keep the code as private text for 10 minutes and hand it to the clipboard.
+            "smsCode" => {
+                if engine.store.value("otp-copy").as_deref() != Some("1") {
+                    return Ok(json!({"code": null}));
+                }
+                let code = featherclip_core::otp::one_time_code(text(request, "text")?);
+                if let Some(code) = &code
+                    && engine.store.capture(&Clip::private_text(code.clone(), Some(featherclip_core::otp::KEEP_SECONDS)))?
+                {
+                    changed(engine);
+                }
+                json!({"code": code})
+            }
+            "removeExpired" => {
+                let texts = engine.store.remove_expired()?;
+                if !texts.is_empty() {
+                    changed(engine);
+                }
+                json!({"texts": texts, "next": engine.store.next_expiry()})
+            }
             "pin" => {
                 engine.store.toggle_pin(number(request, "id")? as i32)?;
                 changed(engine);
@@ -489,7 +524,14 @@ fn dispatch(request: &Value) -> Result<Value> {
             }
             "captureText" => {
                 let body = text(request, "text")?;
-                let clip = Clip::text(body.to_owned());
+                // Private text (marked sensitive by its app, or a one-time code with its own
+                // `keep` seconds).
+                let private = request["private"].as_bool().unwrap_or(false);
+                let clip = if private {
+                    Clip::private_text(body.to_owned(), request["keep"].as_i64())
+                } else {
+                    Clip::text(body.to_owned())
+                };
                 if body.trim().is_empty()
                     || devices::is_pairing_code(&clip)
                     || body.len() as i64 > engine.store.number("text-clip-limit", 8, 1, 8) * 1_048_576

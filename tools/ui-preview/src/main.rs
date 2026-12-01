@@ -20,8 +20,16 @@ impl Platform for Headless {
 
 thread_local! { static LAST: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) }; }
 
+/// SCALE=2 renders at twice the pixel density (for the README).
+fn scale() -> f32 {
+    std::env::var("SCALE").ok().and_then(|scale| scale.parse().ok()).unwrap_or(1.0)
+}
+
 fn render(window: &slint::Window, name: &str, width: u32, height: u32) {
     let adapter = LAST.with(|last| last.borrow().clone()).expect("window adapter");
+    let factor = scale();
+    window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: factor });
+    let (width, height) = ((width as f32 * factor) as u32, (height as f32 * factor) as u32);
     window.set_size(PhysicalSize::new(width, height));
     window.show().unwrap();
     slint::platform::update_timers_and_animations();
@@ -98,6 +106,14 @@ fn settings_groups() -> ModelRc<SettingGroup> {
         group("Clipboard", vec![
             row("Storage", "Statistics, size limits, automatic cleanup", "storage", AMBER, RowAction::Open),
             row("Files", "Save folder, size limit, synced files", "folder", BLUE, RowAction::Open),
+        ]),
+        group("Passwords and other private text", vec![
+            row("Sync private text", "Text that password managers and apps mark as private. Off: it stays on this device", "shield", GREEN, RowAction::Toggle),
+            {
+                let mut keep = row("Keep private text for", "Then it is removed from the history and the clipboard", "shield", PURPLE, RowAction::Choice);
+                keep.choices = ModelRc::new(VecModel::from(["1 min", "5 min", "1 hour", "1 day", "Always"].map(SharedString::from).to_vec()));
+                keep
+            },
         ]),
         group("Sync", vec![sound, internet, port]),
     ]))
@@ -179,10 +195,14 @@ fn main_window(dark: bool, screen: Screen, name: &str, heading: &str) {
     ui.set_ocr_languages(ModelRc::new(VecModel::from(vec![lang("por", "Portuguese", true), lang("spa", "Spanish", false)])));
     ui.set_active_ocr_languages(ModelRc::new(VecModel::from(vec![lang("eng", "English", true)])));
     ui.set_releases(ModelRc::new(VecModel::from(vec![ChangelogRelease {
-        version: "0.8.0".into(),
+        version: "0.9.0".into(),
         changes: ModelRc::new(VecModel::from(vec![SharedString::from("Security and reliability fixes."), "Shares are added straight away.".into()])),
     }])));
-    render(ui.window(), name, 660, 700);
+    // SIZE=WIDTHxHEIGHT renders at another window size (for example the minimum one).
+    let (width, height) = std::env::var("SIZE").ok()
+        .and_then(|size| { let (w, h) = size.split_once('x')?; Some((w.parse().ok()?, h.parse().ok()?)) })
+        .unwrap_or((660, 700));
+    render(ui.window(), name, width, height);
 }
 
 fn dock(dark: bool, name: &str, menu: bool) {
@@ -199,12 +219,26 @@ fn dock(dark: bool, name: &str, menu: bool) {
 /// The desktop UI font (native/linux/src/screens.rs FONT_FAMILY).
 const FONT: &str = "Liberation Sans";
 
+/// Liberation Sans, as the desktop app bundles it, so the renders match on any host.
+fn register_fonts() {
+    use slint::fontique_012::fontique;
+    let mut collection = slint::fontique_012::shared_collection();
+    for font in [
+        &include_bytes!("../../../native/desktop/fonts/LiberationSans-Regular.ttf")[..],
+        &include_bytes!("../../../native/desktop/fonts/LiberationSans-Bold.ttf")[..],
+    ] {
+        collection.register_fonts(fontique::Blob::new(std::sync::Arc::new(font)), None);
+    }
+}
+
 fn main() {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
+    register_fonts();
     for dark in [false, true] {
         let tag = if dark { "dark" } else { "light" };
         main_window(dark, Screen::Devices, &format!("devices-{tag}"), "Devices");
         main_window(dark, Screen::Pairing, &format!("pairing-{tag}"), "Pairing");
+        main_window(dark, Screen::AddDevice, &format!("join-{tag}"), "Devices");
         main_window(dark, Screen::Settings, &format!("settings-{tag}"), "Settings");
         main_window(dark, Screen::Appearance, &format!("appearance-{tag}"), "Appearance");
         main_window(dark, Screen::Storage, &format!("storage-{tag}"), "Storage");

@@ -7,7 +7,7 @@
 use featherclip_core::{history, storage};
 use featherclip_desktop::{
     DragGeometry, Events, FeatherClip, HistoryWindow, LaunchMode, OcrLanguage, Platform, RowAction,
-    SHORTCUT_PREFERENCE, SettingRow, Shortcut as _, screens,
+    SHORTCUT_PREFERENCE, SettingRow, Shortcut as _, screens, snapshot,
 };
 use history::{Clip, Store};
 use objc2_app_kit::NSApplicationActivationOptions;
@@ -41,7 +41,6 @@ mod login;
 mod ocr;
 mod pasteboard;
 mod shortcut;
-mod snapshot;
 mod status;
 
 pub type EventMessage = featherclip_desktop::EventMessage<shortcut::Shortcut>;
@@ -184,6 +183,10 @@ impl Platform for MacOs {
             Err(error) => self.status(error.to_string()),
         }
         Ok(())
+    }
+
+    fn clear_private_text(&self, texts: &[String]) {
+        self.pasteboard.clear_if_holding(texts);
     }
 
     fn copy_quietly(&self, clip: Clip) -> Result<(), &'static str> {

@@ -1,13 +1,14 @@
 //! Development aid: `FEATHERCLIP_SNAPSHOTS=<folder>` renders the main window screens and the
 //! history window, in light and dark, to PNG files at the sizes of `docs/design/screens`, then
-//! quits. Slint draws the windows itself, so no Screen Recording permission is needed; the
-//! title bar buttons that AppKit draws are not in the images.
-use featherclip_desktop::{FeatherClip, HistoryWindow, Screen};
+//! quits. Slint draws the windows itself, so no screen capture permission is needed; the
+//! window frame the operating system draws is not in the images.
+use crate::{FeatherClip, HistoryWindow, Screen};
 use slint::{ComponentHandle, LogicalSize, Timer, TimerMode, Weak};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
-const SCREENS: [(Screen, &str); 6] = [
+const SCREENS: [(Screen, &str); 7] = [
     (Screen::Devices, "devices"),
+    (Screen::AddDevice, "join"),
     (Screen::Settings, "settings"),
     (Screen::Appearance, "appearance"),
     (Screen::Storage, "storage"),

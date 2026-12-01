@@ -121,6 +121,26 @@ pub fn groups(screen: Screen, store: &Store, platform: &PlatformRows) -> ModelRc
                     ],
                 ),
                 group(
+                    "Passwords and other private text",
+                    [
+                        SettingRow {
+                            description: "Text that password managers and apps mark as private. Off: it stays on this device".into(),
+                            ..toggle(store, "Sync private text", featherclip_core::history::PRIVATE_SYNC, "shield", GREEN, false)
+                        },
+                        SettingRow {
+                            description: "Then it is removed from the history and the clipboard".into(),
+                            ..choice(
+                                "Keep private text for",
+                                featherclip_core::history::PRIVATE_KEEP,
+                                "shield",
+                                PURPLE,
+                                private_keep_index(store),
+                                &["1 min", "5 min", "1 hour", "1 day", "Always"],
+                            )
+                        },
+                    ],
+                ),
+                group(
                     "Sync",
                     [
                         SettingRow {
@@ -531,6 +551,13 @@ pub fn theme_mode(store: &Store) -> i64 {
 }
 
 pub const FONT_FAMILY: &str = "Liberation Sans";
+
+/// Settings › Keep private text for: the selected choice.
+fn private_keep_index(store: &Store) -> i64 {
+    use featherclip_core::history::{PRIVATE_KEEP, PRIVATE_KEEP_CHOICES, PRIVATE_KEEP_DEFAULT};
+    let seconds = store.value(PRIVATE_KEEP).and_then(|value| value.parse().ok()).unwrap_or(PRIVATE_KEEP_DEFAULT);
+    PRIVATE_KEEP_CHOICES.iter().position(|choice| *choice == seconds).unwrap_or(0) as i64
+}
 
 fn choice(
     label: &str,

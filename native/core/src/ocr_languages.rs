@@ -1,11 +1,12 @@
 //! OCR language packs (tesseract tessdata_fast), shared by every platform.
 use crate::history::{self, Result};
+use crate::private_fs::DirBuilderExt;
 use sha2::{Digest, Sha256};
 use std::{
     fmt::Write as _,
     fs,
     io::Write,
-    os::unix::fs::DirBuilderExt,
+    
     path::{Path, PathBuf},
 };
 

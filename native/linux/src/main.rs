@@ -107,6 +107,9 @@ impl Platform for Linux {
     }
 
     fn watch_theme(&self, main: &FeatherClip) {
+        if let Some(folder) = featherclip_desktop::snapshot::folder() {
+            featherclip_desktop::snapshot::start(folder, main.as_weak());
+        }
         let monitor = if gnome::is_session() {
             let view = main.as_weak();
             gnome::watch_color_scheme(move |dark| {
@@ -139,6 +142,10 @@ impl Platform for Linux {
         self.clipboard.copy_quietly(clip)
     }
 
+    fn clear_private_text(&self, texts: &[String]) {
+        self.clipboard.clear_if_holding(texts.to_vec());
+    }
+
     fn cut(&self, id: i32, clip: Clip) -> Result<(), &'static str> {
         self.clipboard.cut(id, clip)
     }
@@ -169,6 +176,7 @@ impl Platform for Linux {
     }
 
     fn connect_history_window(&self, ui: &HistoryWindow) {
+        featherclip_desktop::snapshot::history_created(ui);
         let dock = Rc::downgrade(&self.dock);
         ui.on_cancel_drag(move || {
             if let Some(dock) = dock.upgrade() {

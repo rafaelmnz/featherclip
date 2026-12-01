@@ -80,7 +80,7 @@ Status after two external reviews (their findings are merged; see `REVIEW.md` "0
 | 6 | Standalone UI preview | **Done** | `tools/ui-preview`, `build/preview.sh` | Renders the real Slint UI headless, natively on macOS or Linux: `./build/preview.sh docs/design/screens`. Keep its sample data in step with the UI structs. |
 | 7 | Device validation and resource measurements | Needs hardware | — | Android 12 device, Galaxy Z Fold 7, KDE session; idle wakeups and peak memory vs 0.7.1. |
 | — | macOS app | **Done** (0.7.2 dev build; Developer ID and notarization pending the owner) | `MACOS.md`, `DESIGN.md`, `native/desktop/src/lib.rs` (`Platform`) | Apple silicon, macOS 14+. Same UI as Linux. `native/macos/`. Build: `tools/build-macos.sh`. |
-| — | Windows app | Later | `PLAN-0.5.md`, `DESIGN.md` | Arm64; same approach as macOS (shared `native/desktop/` crate). |
+| — | Windows app | **In progress** (cross-compiled, installer built; hardware test pending) | `native/windows/`, `tools/build-windows.sh`, `REVIEW.md` §4 "Windows" | Arm64, Windows 11. Same UI. Default shortcut: Win+V. Open: code signing. |
 
 Also open from `REVIEW.md` section 6: S1 (stable iroh id, privacy) and S11 (owner may want the library update check removed).
 
@@ -89,6 +89,7 @@ Also open from `REVIEW.md` section 6: S1 (stable iroh id, privacy) and S11 (owne
 | Folder | Contents |
 |---|---|
 | `native/core/` | Rust core shared by every platform: storage, sync, pairing, Noise transport, iroh relay, link previews, HTTP, OCR downloads |
+| `native/windows/` | Windows desktop app (Win32 layer on `desktop/`), icon, manifest, NSIS installer script |
 | `native/linux/` | Linux desktop app (Rust and Slint), GNOME Shell extension (`gnome-extension/`), `.deb` packaging, changelog |
 | `native/android/` | Rust JNI library used by the Android app (`engine.rs`) |
 | `android/` | Android app (Kotlin, Jetpack Compose), manifest, resources, Gradle build (keystore excluded) |

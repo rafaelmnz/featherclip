@@ -32,6 +32,7 @@ FeatherClip keeps a searchable clipboard history (text, links, HTML, images, fil
 | `native/core/src/about.rs` | About text (`DESCRIPTION`) and the library list. `check_libraries` queries crates.io and Maven when the user asks. |
 | `native/desktop/src/app.rs` | Shared desktop app (since step 1 of the macOS port): `App` state, every screen's behaviour, `open_image`, start-up (`run`). |
 | `native/desktop/src/lib.rs` | The `Platform` trait each desktop OS implements, `EventMessage`, `Events`, `Shortcut`. |
+| `native/windows/src/main.rs` | Windows `Platform` (clipboard, keyboard hook, dock, tray, single instance) and the command line. |
 | `native/linux/src/main.rs` | Linux `Platform` (clipboard, paste, dock, tray, D-Bus, cursor-restart timer) and the command line. |
 | `native/linux/src/cursor.rs` | Pointer size and theme for XWayland, plus the new watcher and restart. |
 | `native/desktop/src/characters.rs` | New: rows for the virtualized emoji and symbol pickers. |
@@ -81,6 +82,30 @@ State at hand-off (2026-11-26):
 There is no git history in this bundle (the changes are not committed, by the owner's choice). Section 4 lists every changed file.
 
 ## 4. Changes
+
+### Unreleased: Windows on Arm64 port
+
+Same approach as the macOS port: the Windows binary compiles the shared `featherclip.slint` and `featherclip-desktop`; only the OS layer is new (`native/windows`, crate `featherclip-windows`, binary `FeatherClip.exe`). Cross-compiled on the Mac (`tools/cargo-windows.sh`, `tools/build-windows.sh`).
+
+| Change | Where | Verified |
+|---|---|---|
+| Core builds on Windows: owner-only file modes go through `private_fs` (0600/0700 on Unix, no-ops on Windows where `%APPDATA%` is already private to the user); `O_NOFOLLOW` becomes `FILE_FLAG_OPEN_REPARSE_POINT`; data and storage-pointer folder `%APPDATA%\FeatherClip`; screenshot names in local time (`SystemTimeToTzSpecificLocalTime`) | `core/src/private_fs.rs`, `history.rs`, `storage.rs`, `sync.rs`, `devices.rs`, `ocr_languages.rs`, `desktop/src/app.rs open_image` | core tests on macOS and Linux unchanged; Windows clippy |
+| `FEATHERCLIP_SNAPSHOTS` moved from the macOS crate into `featherclip-desktop` (`snapshot.rs`) so every desktop shares it | `desktop/src/snapshot.rs` | macOS clippy |
+| Clipboard: `AddClipboardFormatListener` on a message-only window (event driven, no polling). Reads text, "HTML Format" (fragment only), PNG, CF_DIBV5/CF_DIB (24/32-bit). Skips offers marked `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore`, `CanIncludeInClipboardHistory = 0` (password managers) and copied files (CF_HDROP, `FileGroupDescriptorW`). Quiet writes carry those markers, so neither FeatherClip, other managers nor Win+V history record them | `windows/src/clipboard.rs` | unit tests (DIB round trip, HTML fragment) |
+| Shortcut: a low-level keyboard hook (no permission needed). Default: Win+V opens the history (like Super+V on Linux; the hook swallows it, so Windows' own clipboard history stays shut, and a dummy key keeps the Start menu shut after the swallowed Win+key; key repeats are swallowed too). Any other key shortcut can be set. Optional, off by default: hold Ctrl+V longer than 500 ms (300 ms–1 s) opens the history while a quick Ctrl+V pastes on key-up | `windows/src/keyboard.rs`, `shortcut.rs` | unit tests |
+| History focus: the history takes the foreground with an empty `SendInput` nudge plus `AttachThreadInput`, retried for 3 s until Windows hands it over; a 100 ms watch closes the history once another app comes to the front (a click outside), and Esc then reaches the window | `windows/src/dock.rs` (`start_watch`), `win.rs force_foreground` | not yet on hardware |
+| Drag out: OLE `DoDragDrop` run right after the Slint event (the loop is modal): text as `CF_UNICODETEXT` in a shell data object, images as a PNG in a 10-minute `view-` folder of the viewer cache, files through the shell item's own data object; the card is the drag image (`IDragSourceHelper`) | `windows/src/drag.rs` | not yet on hardware |
+| Tray icon: the top-bar mark, white on a dark taskbar (resource 2) and near-black on a light one (resource 3), swapped on `WM_SETTINGCHANGE` "ImmersiveColorSet" | `windows/src/tray.rs`, `build.rs`, `tools/icons/render-icons.js --windows` | not yet on hardware |
+| Paste: remembers the foreground window when the history opens, gives it the focus back and sends Ctrl+V with `SendInput` | `windows/src/main.rs paste`, `keyboard.rs post_control_v` | not yet on hardware |
+| History window: borderless, topmost, no taskbar button, full width of the work area of the monitor with the pointer, bottom edge above the taskbar; slides by moving the window, clipped at the taskbar with a window region that also rounds the top corners (28 px) | `windows/src/dock.rs` | not yet on hardware |
+| Main window: standard frame whose title bar takes the content colour and FeatherClip's own light/dark theme (DWM caption colour), so it blends in as in the mockup | `windows/src/win.rs style_frame` | not yet on hardware |
+| Tray icon (Shell_NotifyIcon): left click opens or closes the history, right click shows Open / Clipboard History / Quit (dark menu in dark mode); comes back after Explorer restarts. The same hidden window serves single instance (`WM_COPYDATA` "OpenMain" / "ToggleHistory" / "Ping", window name per data folder) and quits cleanly on `WM_CLOSE` (installer) | `windows/src/tray.rs` | not yet on hardware |
+| Launch at sign-in: `HKCU\…\Run\FeatherClip` = `"<exe>" --background` | `windows/src/login.rs` | not yet on hardware |
+| Add file and folder choice: `IFileOpenDialog`; open files with `ShellExecuteW`; viewer copies in `%LOCALAPPDATA%\FeatherClip\Cache\open`; chime with `PlaySoundW`, skipped while `SHQueryUserNotificationState` says busy / quiet time / presentation | `windows/src/files.rs` | not yet on hardware |
+| OCR: `Windows.Media.Ocr`, offline; a language is available when its Windows language pack has OCR; Download opens Settings › Language & region | `windows/src/ocr.rs` | not yet on hardware |
+| Not on Windows yet: dragging clips out (OLE drag and drop) | `main.rs can_drag` | — |
+| Resources: icon (`FeatherClip.ico`, rendered by `render-icons.js --windows`), manifest (per-monitor DPI v2, no elevation), version info; compiled with `llvm-rc` in `build.rs`. Static C runtime (no VC++ redistributable). Per-user NSIS installer (`installer.nsi`: `%LOCALAPPDATA%\Programs\FeatherClip`, Start menu, optional start at sign-in, uninstaller in Settings › Apps) and a portable zip | `windows/build.rs`, `installer.nsi`, `tools/build-windows.sh` | built; PE checked (Arm64, no VCRUNTIME import) |
+| About › Libraries lists macOS and Windows groups | `tools/libraries.py`, `native/libraries.json` | regenerated |
 
 ### 0.8.0: new pairing and fixes from the owner's list
 

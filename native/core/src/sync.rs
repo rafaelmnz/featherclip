@@ -18,13 +18,14 @@ use crate::{
         Clip, FileInfo, Kind, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, Result, Store,
     },
     peer_transport::Channel,
+    private_fs::{DirBuilderExt, OpenOptionsExt},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -112,6 +113,28 @@ fn node(connection: &Connection) -> Result<Vec<u8>> {
 
 /// Queues the clip's current state for every peer except `origin` (the device
 /// it came from).
+/// Private clips that may not sync stay out of the change log.
+pub(crate) fn keep_local_private(connection: &Connection, uid: &[u8]) -> Result<()> {
+    connection
+        .prepare_cached("DELETE FROM changes WHERE uid=?1 AND uid IN (SELECT uid FROM private_clips WHERE local=1)")?
+        .execute([uid])?;
+    Ok(())
+}
+
+/// A received clip that the sending device marked private stays private here, and is
+/// not passed on (the sending device syncs it with its other devices itself).
+fn received_private(connection: &Connection, uid: &[u8], header: &Header) -> Result<()> {
+    if let Some(expires_at) = header.private {
+        connection.execute(
+            "INSERT OR REPLACE INTO private_clips(uid,expires_at,local) VALUES (?1,?2,1)",
+            params![uid, expires_at.max(0)],
+        )?;
+        connection.execute("UPDATE history SET search_text='' WHERE uid=?1", [uid])?;
+        connection.execute("DELETE FROM changes WHERE uid=?1", [uid])?;
+    }
+    Ok(())
+}
+
 pub(crate) fn log_change(connection: &Connection, uid: &[u8], origin: Option<&str>) -> Result<()> {
     connection
         .prepare_cached("DELETE FROM changes WHERE uid=?1")?
@@ -203,6 +226,9 @@ struct Header {
     copied: bool,
     #[serde(default)]
     file_size: Option<u64>,
+    /// Private text (see `Clip::private`): when it expires (unix seconds, 0 = kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private: Option<i64>,
 }
 
 impl Header {
@@ -426,6 +452,7 @@ fn apply(
                     ],
                 )?;
                 finish_update(connection, uid, kind, false, origin, applied)?;
+                received_private(connection, uid, header)?;
                 if header.copied {
                     note_clipboard(applied, header);
                 }
@@ -490,6 +517,7 @@ fn apply(
                 }
                 let pending_file = kind == Kind::File && (file_changed || !row.file_ready);
                 finish_update(connection, uid, kind, !pending_file, origin, applied)?;
+                received_private(connection, uid, header)?;
             }
         }
         applied.changed = true;
@@ -540,6 +568,8 @@ fn unix_seconds() -> i64 {
 
 fn received_clip(kind: Kind, header: &Header, payload: Payload) -> Result<Clip> {
     let clip = Clip {
+        private: false,
+        keep: None,
         kind,
         body: payload.body,
         search_text: payload.search_text,
@@ -572,7 +602,9 @@ fn outgoing(connection: &Connection, uid: &[u8]) -> Result<Option<(Header, Optio
     let row = connection
         .prepare_cached(
             "SELECT kind,fingerprint,hlc,pin_hlc,favorite,saved_at,copied,file_size,file_ready,
-                    body,search_text,image
+                    body,search_text,image,
+                    (SELECT expires_at FROM private_clips p WHERE p.uid=history.uid),
+                    coalesce((SELECT local FROM private_clips p WHERE p.uid=history.uid),0)
              FROM history WHERE uid=?1",
         )?
         .query_row([uid], |row| {
@@ -591,12 +623,14 @@ fn outgoing(connection: &Connection, uid: &[u8]) -> Result<Option<(Header, Optio
                     search_text: row.get(10)?,
                     image: row.get(11)?,
                 },
+                row.get::<_, Option<i64>>(12)?,
+                row.get::<_, bool>(13)?,
             ))
         })
         .optional()?;
     let uid: [u8; 16] = uid.try_into()?;
-    if let Some((kind, fp, hlc, pin, favorite, saved_at, copied, file_size, ready, payload)) = row {
-        if kind == "file" && !ready {
+    if let Some((kind, fp, hlc, pin, favorite, saved_at, copied, file_size, ready, payload, private, local)) = row {
+        if (kind == "file" && !ready) || local {
             return Ok(None);
         }
         let header = Header {
@@ -610,6 +644,7 @@ fn outgoing(connection: &Connection, uid: &[u8]) -> Result<Option<(Header, Optio
             saved_at,
             copied,
             file_size: file_size.map(|size| size as u64),
+            private,
         };
         return Ok(Some((header, Some(payload))));
     }
@@ -630,6 +665,7 @@ fn outgoing(connection: &Connection, uid: &[u8]) -> Result<Option<(Header, Optio
                 saved_at: 0,
                 copied: false,
                 file_size: None,
+                private: None,
             },
             None,
         )
@@ -940,7 +976,7 @@ pub(crate) fn fetch_file(
         .create(true)
         .append(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(crate::private_fs::NO_FOLLOW)
         .read(true)
         .open(&partial)?;
     let mut offset = part.metadata()?.len();

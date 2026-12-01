@@ -179,6 +179,8 @@ impl<P: Platform> App<P> {
         let key = row.key.as_str();
         let (stored_key, stored_value) = if key == "image-retention" {
             ("keep-images-days", [1, 7, 30][value as usize].to_string())
+        } else if key == featherclip_core::history::PRIVATE_KEEP {
+            (key, featherclip_core::history::PRIVATE_KEEP_CHOICES[value as usize].to_string())
         } else {
             (key, value.to_string())
         };
@@ -214,6 +216,20 @@ impl<P: Platform> App<P> {
         }
         if let Some(ui) = self.detail.borrow().as_ref() {
             ui.set_font_family(font.into());
+        }
+    }
+
+    /// Removes private text whose time is up, here and (when it still holds it) from the
+    /// clipboard.
+    fn remove_expired_private(&self) {
+        let removed = self.store.borrow().remove_expired();
+        match removed {
+            Ok(texts) if !texts.is_empty() => {
+                self.platform.clear_private_text(&texts);
+                self.update_history();
+            }
+            Ok(_) => {}
+            Err(error) => self.set_status(error.to_string()),
         }
     }
 
@@ -1009,6 +1025,9 @@ impl<P: Platform> App<P> {
         if let Some(devices) = &self.devices {
             devices.changed();
         }
+        if self.store.borrow().next_expiry().is_some() {
+            watch_private();
+        }
         if self
             .main
             .upgrade()
@@ -1444,17 +1463,16 @@ impl<P: Platform> App<P> {
     /// clip ("Screenshot <date> <time>.png" or its original file name).
     fn open_image(&self, id: i32) {
         let result = (|| -> history::Result<()> {
-            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            use featherclip_core::private_fs::{self, DirBuilderExt as _, OpenOptionsExt as _};
             let clip = self.outgoing_clip(id)?.ok_or("Clipboard entry was removed")?;
             let png = clip.image.as_deref().ok_or("Missing image")?;
             let directory = P::viewer_directory().ok_or("No cache folder")?;
             std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&directory)?;
-            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
-            let copy = tempfile::Builder::new().prefix("view-")
-                .permissions(std::fs::Permissions::from_mode(0o700)).tempdir_in(directory)?;
+            private_fs::set_mode(&directory, 0o700)?;
+            let copy = tempfile::Builder::new().prefix("view-").tempdir_in(directory)?;
+            private_fs::set_mode(copy.path(), 0o700)?;
             let path = copy.path().join(&clip.body);
             use std::io::Write as _;
-            use std::os::unix::fs::OpenOptionsExt as _;
             std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
                 .open(&path)?.write_all(png)?;
             P::open_path(&path)?;
@@ -1726,6 +1744,8 @@ fn history_row(item: history::Summary, now: i64) -> HistoryRow {
         } else {
             format!("{} B", item.image_size)
         }
+    } else if item.private {
+        "Private · hidden".to_owned()
     } else if item.character_count == 1 {
         "1 character".to_owned()
     } else {
@@ -1733,7 +1753,7 @@ fn history_row(item: history::Summary, now: i64) -> HistoryRow {
     };
     HistoryRow {
         id: item.id,
-        kind: item.kind.key().into(),
+        kind: if item.private { "text".into() } else { item.kind.key().into() },
         title: title.into(),
         detail: item.text.into(),
         pinned: item.pinned,
@@ -1750,6 +1770,15 @@ fn history_row(item: history::Summary, now: i64) -> HistoryRow {
 thread_local! {
     static PEERS_TIMER: slint::Timer = slint::Timer::default();
     static PEERS_START: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// Removes private text when its time is up; runs only while some is waiting to expire.
+    static PRIVATE_TIMER: slint::Timer = slint::Timer::default();
+    static PRIVATE_START: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+fn watch_private() {
+    if let Some(start) = PRIVATE_START.with(|slot| slot.borrow().clone()) {
+        start();
+    }
 }
 
 /// Starts the online-status refresh if the Devices page may be showing.
@@ -2003,6 +2032,29 @@ pub fn run<P: Platform>(
         }),
     );
     app.cleanup_storage();
+    // Private text leaves within a few seconds of its time.
+    let start_private = app.action(|app| {
+        PRIVATE_TIMER.with(|timer| {
+            if timer.running() {
+                return;
+            }
+            timer.start(
+                slint::TimerMode::Repeated,
+                std::time::Duration::from_secs(5),
+                app.action(|app| {
+                    app.remove_expired_private();
+                    if app.store.borrow().next_expiry().is_none() {
+                        PRIVATE_TIMER.with(|timer| timer.stop());
+                    }
+                }),
+            );
+        });
+    });
+    PRIVATE_START.with(|slot| *slot.borrow_mut() = Some(Rc::new(start_private)));
+    app.remove_expired_private();
+    if app.store.borrow().next_expiry().is_some() {
+        watch_private();
+    }
     P::started(&app);
     // Online status: refreshed every few seconds while Devices is visible, with a probe on
     // arrival and every minute after. The timer stops itself when Devices is not showing.

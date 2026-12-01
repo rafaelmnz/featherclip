@@ -64,7 +64,7 @@ pub const SECURITY: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Password managers respected",
-                "Clips that password managers and apps mark as sensitive are never recorded or synced. Pairing links are never stored.",
+                "Text that password managers and apps mark as private is hidden in the history, never searchable, synced only if you allow it, and removed after the time you choose (Settings). Pairing links are never stored.",
             ),
             (
                 "Private files",

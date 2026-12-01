@@ -487,3 +487,36 @@ fn files_sync_resume_respect_limits_and_delete_everywhere() -> Result<()> {
     assert_quiet(&all);
     Ok(())
 }
+
+/// Private text stays on its device unless "Sync private text" is on; synced private text
+/// stays hidden on the other device, and expiring on one device removes it on the other.
+#[test]
+fn private_text_syncs_only_when_allowed_and_expires_everywhere() -> Result<()> {
+    use crate::history::{PRIVATE_MASK, PRIVATE_SYNC};
+    let root = tempfile::tempdir()?;
+    let a = Node::new(root.path(), "a")?;
+    let b = Node::new(root.path(), "b")?;
+    pair(&a, &b);
+    let send = |text: &str, keep: Option<i64>| -> Result<()> {
+        a.store.capture(&Clip::private_text(text.into(), keep))?;
+        a.devices().changed();
+        Ok(())
+    };
+    send("local secret", None)?;
+    a.copy("plain marker")?;
+    wait_until("marker on b", || b.texts() == ["plain marker"]);
+    assert_quiet(&[&a, &b]);
+    assert_eq!(b.texts(), ["plain marker"], "private text stayed on a");
+
+    a.store.set_preference(PRIVATE_SYNC, true)?;
+    send("481516", Some(600))?;
+    wait_until("private text on b", || b.texts().len() == 2);
+    assert_eq!(b.texts(), ["plain marker", PRIVATE_MASK]);
+    assert!(b.store.search("481516", None)?.is_empty());
+
+    a.store.connection.execute("UPDATE private_clips SET expires_at=unixepoch()-1", [])?;
+    assert_eq!(a.store.remove_expired()?.len(), 2);
+    a.devices().changed();
+    wait_until("expired on b", || b.texts() == ["plain marker"]);
+    Ok(())
+}

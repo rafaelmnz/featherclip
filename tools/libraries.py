@@ -46,6 +46,11 @@ PURPOSE = {
     "qrcode": "QR codes for pairing",
     "futures-lite": "Async helpers",
     "tesseract": "Text recognition (OCR)",
+    "windows": "Windows APIs (clipboard, keyboard, tray, OCR, file dialogs)",
+    "windows-sys": "Windows APIs (local time)",
+    "objc2": "Bridge to macOS frameworks",
+    "objc2-app-kit": "macOS windows, menu bar and pasteboard",
+    "objc2-vision": "Text recognition (Apple Vision)",
 }
 
 def direct(manifest):
@@ -118,6 +123,8 @@ def main():
     for title, manifests, platform in (
         ("Shared core", ["core/Cargo.toml"], ""),
         ("Linux app", ["desktop/Cargo.toml", "linux/Cargo.toml"], "linux"),
+        ("macOS app", ["desktop/Cargo.toml", "macos/Cargo.toml"], "macos"),
+        ("Windows app", ["desktop/Cargo.toml", "windows/Cargo.toml"], "windows"),
         ("Android app", ["android/Cargo.toml"], "android"),
     ):
         libraries = []

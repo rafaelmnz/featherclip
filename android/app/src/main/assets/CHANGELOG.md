@@ -1,5 +1,16 @@
 # FeatherClip changelog
 
+## 0.9.0
+
+- Windows (Arm64, Windows 11): first build of the app, same interface as Linux and macOS. Clipboard history, paste into the previous app, Win+V opens the history (like Super+V on Linux; it takes over from Windows' own clipboard history while FeatherClip runs, and can be changed in Settings › Shortcuts, where "Hold Ctrl+V to open" is also available), Esc or a click outside closes it, drag clips out into other apps (text, images as PNG files, files), tray icon in the top-bar style that follows a light or dark taskbar (click to open or close the history, right-click for the menu), start at sign-in, pairing and sync, text recognition in images with Windows' own OCR, Add file and the sync chime. Comes as an installer that needs no admin rights, or as a portable zip.
+
+- Pairing spreads: when A is paired with B and B then pairs with C, A and C find each other and sync too. A device you forget stays forgotten (only pairing with it again brings it back).
+- Passwords and other private text: text that password managers and apps mark as private is now kept, hidden as dots in the history and never searchable. New settings under Settings › Passwords and other private text: Sync private text (off unless you turn it on) and Keep private text for 1 minute, 5 minutes, 1 hour, 1 day or always. When the time is up it is removed from the history on every device, and from the clipboard if it is still there.
+- Android: Copy one-time codes (Settings, off by default). A code in a new text message ("482913 is your verification code") goes to the clipboard as private text for 10 minutes, then disappears. Only the code is kept, never the message.
+- Join a device: a redesigned, compact dialog with larger code boxes.
+- The logo next to the name is the menu bar icon, in the same style as the other icons.
+- The main window can no longer be made so small that text is cut off (at least 680 × 660). Settings with many choices put them on their own line.
+
 ## 0.8.0
 
 - Desktop: the interface and app logic moved into a part shared by every desktop platform, in preparation for the macOS app. Nothing changes on Linux.

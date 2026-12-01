@@ -246,6 +246,11 @@ private fun SettingsPage(state: AppState) {
     var explain by remember { mutableStateOf(false) }
     var editingPort by remember { mutableStateOf(false) }
     var imageAppVersion by remember { mutableStateOf(0) }
+    var pickKeep by remember { mutableStateOf(false) }
+    val askSms = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) state.setPref("otp-copy", "1")
+        else state.message("FeatherClip needs to receive texts to copy their codes")
+    }
     val askPhotos = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             state.setPref("screenshots", "1")
@@ -332,6 +337,62 @@ private fun SettingsPage(state: AppState) {
             SRow("Files", "file", "purple", "Save location, size limit", Trail.Open()) { state.open(Screen.Files) },
         ),
     )
+    Section("Passwords and other private text", Modifier.padding(top = 10.dp))
+    val keepChoices = listOf(60L to "1 minute", 300L to "5 minutes", 3600L to "1 hour", 86400L to "1 day", 0L to "Always")
+    val keep = state.pref("private-keep", "60").toLongOrNull() ?: 60L
+    val sms = remember(tick) { context.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+    SettingsCard(
+        listOf(
+            SRow(
+                "Sync private text", "shield", "green", "Passwords and codes apps mark as private. Off: they stay on this phone",
+                Trail.Toggle(state.flag("private-sync")) { state.setPref("private-sync", if (it) "1" else "0") },
+            ),
+            SRow(
+                "Keep private text for", "shield", "purple", "Then it is removed from the history and the clipboard",
+                Trail.Open(keepChoices.firstOrNull { it.first == keep }?.second ?: "1 minute"),
+            ) { pickKeep = true },
+            SRow(
+                "Copy one-time codes", "key", "blue", "Codes in new text messages go to the clipboard for 10 minutes",
+                Trail.Toggle(state.flag("otp-copy") && sms) { on ->
+                    when {
+                        !on -> state.setPref("otp-copy", "0")
+                        sms -> state.setPref("otp-copy", "1")
+                        else -> askSms.launch(android.Manifest.permission.RECEIVE_SMS)
+                    }
+                },
+            ),
+        ),
+    )
+    if (pickKeep) {
+        AlertDialog(
+            onDismissRequest = { pickKeep = false },
+            title = { Text("Keep private text for") },
+            text = {
+                Column {
+                    keepChoices.forEach { (seconds, label) ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
+                                state.setPref("private-keep", seconds.toString())
+                                pickKeep = false
+                            }.padding(horizontal = 8.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Box(
+                                Modifier.size(20.dp).clip(CircleShape)
+                                    .border(2.dp, if (seconds == keep) fc.primary else fc.muted, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (seconds == keep) Box(Modifier.size(10.dp).clip(CircleShape).background(fc.primary))
+                            }
+                            T(label, 15.sp, color = fc.text)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pickKeep = false }) { Text("Close") } },
+        )
+    }
     Section("Sync", Modifier.padding(top = 10.dp))
     SettingsCard(
         listOf(

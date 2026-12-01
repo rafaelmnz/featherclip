@@ -1,6 +1,6 @@
 use crate::history::{Kind, MIB, Result, Store};
 use rusqlite::params;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use crate::private_fs::{self, DirBuilderExt};
 use std::{
     fs,
     io::{self, Write as _},
@@ -120,13 +120,14 @@ fn remove(store: &Store, ids: &[i32], everywhere: bool) -> Result<usize> {
     Ok(removed)
 }
 
-/// macOS keeps the storage-folder pointer in the default data folder (Application Support).
-#[cfg(target_os = "macos")]
+/// macOS and Windows keep the storage-folder pointer in the default data folder
+/// (Application Support, `%APPDATA%`).
+#[cfg(any(target_os = "macos", windows))]
 pub fn config_directory() -> Option<PathBuf> {
     crate::history::default_data_directory()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn config_directory() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -171,9 +172,7 @@ fn write_pointer(file: &str, directory: &Path) -> Result<()> {
         .create(pointer.parent().ok_or("Missing configuration directory")?)?;
     let parent = pointer.parent().ok_or("Missing configuration directory")?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    private_fs::set_file_mode(temporary.as_file(), 0o600)?;
     temporary.write_all(directory.as_bytes())?;
     temporary.as_file().sync_all()?;
     temporary.persist(pointer)?;
@@ -243,12 +242,12 @@ pub fn apply_pending_directory() -> Result<()> {
             "VACUUM INTO ?1",
             [snapshot.to_str().ok_or("Invalid database path")?],
         )?;
-        fs::set_permissions(&snapshot, fs::Permissions::from_mode(0o600))?;
+        private_fs::set_mode(&snapshot, 0o600)?;
         let source_peers = current.with_file_name("peers.json");
         let copied_peers = temporary.join("peers.json");
         if source_peers.exists() {
             fs::copy(&source_peers, &copied_peers)?;
-            fs::set_permissions(&copied_peers, fs::Permissions::from_mode(0o600))?;
+            private_fs::set_mode(&copied_peers, 0o600)?;
         }
         fs::hard_link(&snapshot, &output)?;
         let switched = (|| -> Result<()> {

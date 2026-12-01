@@ -216,7 +216,7 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
                 Clipboard.writeImage(context, it)
             }
             "file" -> return@io
-            else -> Clipboard.writeText(context, clip.optString("body"))
+            else -> Clipboard.writeText(context, clip.optString("body"), sensitive = clip.optBoolean("private"))
         }
         refresh()
         if (!quiet) withContext(Dispatchers.Main) { message("Copied") }
@@ -224,7 +224,7 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
 
     fun cut(item: ClipItem) = io {
         val clip = Native.obj("clip", "id" to item.id)
-        Clipboard.writeText(context, clip.optString("body"))
+        Clipboard.writeText(context, clip.optString("body"), sensitive = clip.optBoolean("private"))
         Native.request("delete", "id" to item.id)
         refresh()
         withContext(Dispatchers.Main) { message("Cut") }

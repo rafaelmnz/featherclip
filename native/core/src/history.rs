@@ -1,9 +1,9 @@
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use crate::private_fs::OpenOptionsExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions, Permissions},
+    fs::{self, File, OpenOptions},
     io::BufReader,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -77,7 +77,25 @@ pub struct Clip {
     /// Present for file clips: `body` holds the file name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<FileInfo>,
+    /// Marked private by the app it came from (passwords, one-time codes): hidden in the
+    /// history, not searchable, synced only when allowed, and removed after a while.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    /// Seconds to keep this private clip, instead of the "Keep private text" setting
+    /// (one-time codes: 10 minutes). 0 keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<i64>,
 }
+
+/// Settings for private clips (see `Clip::private`).
+pub const PRIVATE_SYNC: &str = "private-sync";
+pub const PRIVATE_KEEP: &str = "private-keep";
+/// How long private clips stay, in seconds; 0 keeps them until deleted.
+pub const PRIVATE_KEEP_CHOICES: [i64; 5] = [60, 5 * 60, 60 * 60, 24 * 60 * 60, 0];
+pub const PRIVATE_KEEP_LABELS: [&str; 5] = ["1 minute", "5 minutes", "1 hour", "1 day", "Until I delete them"];
+pub const PRIVATE_KEEP_DEFAULT: i64 = 60;
+/// What the history shows instead of private text.
+pub const PRIVATE_MASK: &str = "••••••••••";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileInfo {
@@ -104,7 +122,14 @@ impl Clip {
             image: None,
             favorite: false,
             file: None,
+            private: false,
+            keep: None,
         }
+    }
+
+    /// Text an app marked as private (see `Clip::private`).
+    pub fn private_text(body: String, keep: Option<i64>) -> Self {
+        Self { private: true, keep, ..Self::text(body) }
     }
 
     pub fn image(png: Vec<u8>, search_text: String) -> Self {
@@ -115,6 +140,8 @@ impl Clip {
             image: Some(png),
             favorite: false,
             file: None,
+            private: false,
+            keep: None,
         }
     }
 
@@ -249,6 +276,28 @@ enum Origin {
 
 const ECHO_WINDOW_MS: i64 = 10_000;
 
+/// Records a clip as private, with its expiry from `keep` or the "Keep private text"
+/// setting, and whether it may sync ("Sync private text").
+fn mark_private(connection: &Connection, uid: &[u8], keep: Option<i64>) -> Result<()> {
+    let setting = |key: &str| -> Option<String> {
+        connection
+            .query_row("SELECT value FROM preferences WHERE key=?1", [key], |row| row.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    };
+    let keep = keep.unwrap_or_else(|| {
+        setting(PRIVATE_KEEP).and_then(|value| value.parse().ok()).unwrap_or(PRIVATE_KEEP_DEFAULT)
+    });
+    let sync = setting(PRIVATE_SYNC).is_some_and(|value| value == "1");
+    connection.execute(
+        "INSERT OR REPLACE INTO private_clips(uid,expires_at,local)
+         VALUES (?1,CASE WHEN ?2>0 THEN unixepoch()+?2 ELSE 0 END,?3)",
+        params![uid, keep.max(0), !sync],
+    )?;
+    Ok(())
+}
+
 fn history_table(name: &str) -> String {
     format!(
         "CREATE TABLE IF NOT EXISTS {name} (
@@ -359,6 +408,14 @@ const SYNC: &str = "CREATE TABLE IF NOT EXISTS sync_clock (
          attempts INTEGER NOT NULL DEFAULT 0,
          next_try INTEGER NOT NULL DEFAULT 0
      );
+     CREATE TABLE IF NOT EXISTS private_clips (
+         uid BLOB PRIMARY KEY,
+         expires_at INTEGER NOT NULL DEFAULT 0,
+         local INTEGER NOT NULL DEFAULT 0
+     );
+     CREATE TRIGGER IF NOT EXISTS private_gone AFTER DELETE ON history BEGIN
+         DELETE FROM private_clips WHERE uid=old.uid;
+     END;
      CREATE TRIGGER IF NOT EXISTS history_gone AFTER DELETE ON history BEGIN
          INSERT OR IGNORE INTO tombstones(uid,hlc,local,kind,fingerprint,deleted_at)
          VALUES (old.uid,max(old.hlc,old.pin_hlc),1,old.kind,old.fingerprint,unixepoch());
@@ -368,6 +425,8 @@ const SYNC: &str = "CREATE TABLE IF NOT EXISTS sync_clock (
      END;";
 
 pub struct Summary {
+    /// Private text (see `Clip::private`): `text` holds PRIVATE_MASK.
+    pub private: bool,
     pub id: i32,
     pub kind: Kind,
     pub text: String,
@@ -665,6 +724,9 @@ impl Store {
     fn write(connection: &Connection, clip: &Clip, origin: Origin) -> Result<bool> {
         clip.validate()?;
         let fingerprint = clip.fingerprint();
+        let private = clip.private && clip.kind != Kind::File && clip.kind != Kind::Image;
+        // Private text is never searchable: keep it out of the search index.
+        let search_text = if private { "" } else { clip.search_text.as_str() };
         let existing: Option<(i64, Vec<u8>, i64, bool)> = connection
             .prepare_cached(
                 "SELECT id,uid,received_at,
@@ -676,6 +738,9 @@ impl Store {
             })
             .optional()?;
         if let Some((id, uid, received_at, newest)) = existing {
+            if private {
+                mark_private(connection, &uid, clip.keep)?;
+            }
             let echo = crate::sync::now_ms() - received_at < ECHO_WINDOW_MS;
             if origin != Origin::Capture || clip.kind == Kind::Image || newest || echo {
                 return Ok(false);
@@ -686,6 +751,7 @@ impl Store {
                 params![id, clock],
             )?;
             crate::sync::log_change(connection, &uid, None)?;
+            crate::sync::keep_local_private(connection, &uid)?;
             return Ok(true);
         }
         let mut uid = clip_uid(clip.kind, &fingerprint);
@@ -709,7 +775,7 @@ impl Store {
                 &uid[..],
                 clip.kind.key(),
                 clip.body,
-                clip.search_text,
+                search_text,
                 clip.image,
                 fingerprint.as_bytes(),
                 clip.favorite,
@@ -720,8 +786,45 @@ impl Store {
                 file.is_some_and(|file| file.ready),
             ],
         )?;
+        if private {
+            mark_private(connection, &uid, clip.keep)?;
+        }
         crate::sync::log_change(connection, &uid, None)?;
+        crate::sync::keep_local_private(connection, &uid)?;
         Ok(true)
+    }
+
+    /// Removes private clips whose time is up, on every device. Returns their text, so the
+    /// app can also clear the clipboard if it still holds it.
+    pub fn remove_expired(&self) -> Result<Vec<String>> {
+        let expired: Vec<(i32, String)> = self
+            .connection
+            .prepare_cached(
+                "SELECT h.id,h.body FROM history h JOIN private_clips p ON p.uid=h.uid
+                 WHERE p.expires_at>0 AND p.expires_at<=unixepoch()",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if expired.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<i32> = expired.iter().map(|(id, _)| *id).collect();
+        self.remove_where(&ids, None)?;
+        Ok(expired.into_iter().map(|(_, body)| body).collect())
+    }
+
+    /// Seconds until the next private clip expires, if any (for the app's timer).
+    pub fn next_expiry(&self) -> Option<i64> {
+        self.connection
+            .query_row(
+                "SELECT min(p.expires_at)-unixepoch() FROM private_clips p JOIN history h ON h.uid=p.uid
+                 WHERE p.expires_at>0",
+                [],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .ok()
+            .flatten()
+            .map(|seconds| seconds.max(0))
     }
 
     pub fn search(&self, query: &str, filter: Option<Kind>) -> Result<Vec<Summary>> {
@@ -752,7 +855,8 @@ impl Store {
             "SELECT h.id,h.kind,CASE WHEN h.kind='file' THEN h.body ELSE substr(h.search_text,1,500) END,
                     coalesce(length(h.image),0),h.favorite,h.saved_at,length(h.search_text),
                     coalesce(substr(h.image,1,24),X''),hex(h.fingerprint),lower(hex(h.uid)),
-                    coalesce(h.file_size,0),h.file_ready
+                    coalesce(h.file_size,0),h.file_ready,
+                    EXISTS(SELECT 1 FROM private_clips p WHERE p.uid=h.uid)
              FROM history h WHERE (?1 IS NULL OR h.kind=?1) AND h.id IN (
                  SELECT rowid FROM history_fts WHERE history_fts MATCH ?2
                  UNION
@@ -764,17 +868,20 @@ impl Store {
             "SELECT id,kind,CASE WHEN kind='file' THEN body ELSE substr(search_text,1,500) END,
                     coalesce(length(image),0),favorite,saved_at,length(search_text),
                     coalesce(substr(image,1,24),X''),hex(fingerprint),lower(hex(uid)),
-                    coalesce(file_size,0),file_ready
+                    coalesce(file_size,0),file_ready,
+                    EXISTS(SELECT 1 FROM private_clips p WHERE p.uid=history.uid)
              FROM history WHERE (?1 IS NULL OR kind=?1) AND ?2 IS NULL
              ORDER BY favorite DESC,saved_at DESC,id DESC LIMIT ?3"
         };
         let mut statement = self.connection.prepare_cached(sql)?;
         let rows =
             statement.query_map(params![filter.map(Kind::key), match_query, limit], |row| {
+                let private: bool = row.get(12)?;
                 Ok(Summary {
+                    private,
                     id: row.get(0)?,
                     kind: kind_at(row, 1)?,
-                    text: row.get(2)?,
+                    text: if private { PRIVATE_MASK.into() } else { row.get(2)? },
                     image_size: row.get::<_, i64>(3)? as u64,
                     pinned: row.get(4)?,
                     saved_at: row.get(5)?,
@@ -812,14 +919,25 @@ impl Store {
     }
 
     pub fn get(&self, id: i32) -> Result<Option<Clip>> {
-        Ok(self
+        let clip = self
             .connection
             .query_row(
                 &format!("SELECT {CLIP_COLUMNS} FROM history WHERE id=?1"),
                 [id],
                 read_stored_clip,
             )
-            .optional()?)
+            .optional()?;
+        Ok(clip.map(|mut clip| {
+            clip.private = self
+                .connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM private_clips p JOIN history h ON h.uid=p.uid WHERE h.id=?1)",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap_or(false);
+            clip
+        }))
     }
 
     /// When a clip was saved (unix seconds).
@@ -828,14 +946,21 @@ impl Store {
     }
 
     pub fn get_by_uid(&self, uid: &[u8]) -> Result<Option<Clip>> {
-        Ok(self
+        let clip = self
             .connection
             .query_row(
                 &format!("SELECT {CLIP_COLUMNS} FROM history WHERE uid=?1"),
                 [uid],
                 read_stored_clip,
             )
-            .optional()?)
+            .optional()?;
+        Ok(clip.map(|mut clip| {
+            clip.private = self
+                .connection
+                .query_row("SELECT EXISTS(SELECT 1 FROM private_clips WHERE uid=?1)", [uid], |row| row.get(0))
+                .unwrap_or(false);
+            clip
+        }))
     }
 
     pub fn edit(&self, id: i32, body: String) -> Result<()> {
@@ -1075,6 +1200,8 @@ fn kind_at(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Kind> {
 
 fn read_clip(row: &rusqlite::Row<'_>) -> rusqlite::Result<Clip> {
     Ok(Clip {
+        private: false,
+        keep: None,
         kind: kind_at(row, 0)?,
         body: row.get(1)?,
         search_text: row.get(2)?,
@@ -1107,8 +1234,7 @@ fn restrict_database_files(path: &Path) -> std::io::Result<()> {
     if path == Path::new(":memory:") {
         return Ok(());
     }
-    let permissions = || Permissions::from_mode(0o600);
-    // Never open and close another descriptor for an existing SQLite file.
+        // Never open and close another descriptor for an existing SQLite file.
     // On Unix, closing it would release this process's SQLite locks on the file.
     match OpenOptions::new()
         .create_new(true)
@@ -1116,16 +1242,16 @@ fn restrict_database_files(path: &Path) -> std::io::Result<()> {
         .mode(0o600)
         .open(path)
     {
-        Ok(file) => file.set_permissions(permissions())?,
+        Ok(file) => crate::private_fs::set_file_mode(&file, 0o600)?,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            fs::set_permissions(path, permissions())?;
+            crate::private_fs::set_mode(path, 0o600)?;
         }
         Err(error) => return Err(error),
     }
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut side_file = path.as_os_str().to_os_string();
         side_file.push(suffix);
-        match fs::set_permissions(side_file, permissions()) {
+        match crate::private_fs::set_mode(side_file, 0o600) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -1135,7 +1261,7 @@ fn restrict_database_files(path: &Path) -> std::io::Result<()> {
 }
 
 pub fn data_path() -> Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
+    use crate::private_fs::DirBuilderExt;
     let explicit = explicit_data_directory();
     let configured = if explicit.is_some() {
         None
@@ -1151,7 +1277,7 @@ pub fn data_path() -> Result<PathBuf> {
         .mode(0o700)
         .create(&directory)?;
     if default_data_directory().as_deref() == Some(directory.as_path()) {
-        let _ = fs::set_permissions(&directory, Permissions::from_mode(0o700));
+        let _ = crate::private_fs::set_mode(&directory, 0o700);
     }
     Ok(directory.join("history.sqlite3"))
 }
@@ -1169,7 +1295,16 @@ pub fn default_data_directory() -> Option<PathBuf> {
         .map(|home| home.join("Library/Application Support/FeatherClip"))
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows: `%APPDATA%\FeatherClip` (the roaming profile folder, private to the user).
+#[cfg(windows)]
+pub fn default_data_directory() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join("FeatherClip"))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn default_data_directory() -> Option<PathBuf> {
     std::env::var_os("XDG_DATA_HOME")
         .map(|home| PathBuf::from(home).join("featherclip"))
@@ -1204,7 +1339,34 @@ fn local_time(unix_seconds: i64) -> (i32, u32, u32, u32, u32, u32) {
     )
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn local_time(unix_seconds: i64) -> (i32, u32, u32, u32, u32, u32) {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+    };
+    // FILETIME counts 100 ns steps since 1601-01-01.
+    let ticks = (unix_seconds + 11_644_473_600).max(0) as u64 * 10_000_000;
+    let file_time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    // SAFETY: both calls only write into the structs we pass.
+    if unsafe { FileTimeToSystemTime(&file_time, &mut utc) } == 0
+        || unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) } == 0
+    {
+        return utc_time(unix_seconds);
+    }
+    (
+        i32::from(local.wYear),
+        local.wMonth.into(),
+        local.wDay.into(),
+        local.wHour.into(),
+        local.wMinute.into(),
+        local.wSecond.into(),
+    )
+}
+
+#[cfg(not(any(unix, windows)))]
 fn local_time(unix_seconds: i64) -> (i32, u32, u32, u32, u32, u32) {
     utc_time(unix_seconds)
 }
@@ -1234,6 +1396,47 @@ pub fn now_seconds() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Private text is hidden and never searchable, stays off other devices unless allowed,
+    /// and is removed once its time is up.
+    #[test]
+    fn private_text_is_hidden_kept_local_and_expires() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("history.sqlite3"))?;
+        let queued = |store: &Store| -> i64 {
+            store.connection.query_row("SELECT count(*) FROM changes", [], |row| row.get(0)).unwrap()
+        };
+        assert!(store.capture(&Clip::private_text("hunter2-secret".into(), None))?);
+        let rows = store.search("", None)?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].private);
+        assert_eq!(rows[0].text, PRIVATE_MASK);
+        assert!(store.search("hunter2", None)?.is_empty());
+        assert_eq!(store.get(rows[0].id)?.unwrap().body, "hunter2-secret");
+        assert_eq!(queued(&store), 0, "not synced unless allowed");
+        // Kept for a minute by default.
+        let left = store.next_expiry().unwrap();
+        assert!((55..=60).contains(&left), "{left}");
+
+        store.set_preference(PRIVATE_SYNC, true)?;
+        store.set_value(PRIVATE_KEEP, "0")?;
+        assert!(store.capture(&Clip::private_text("correct horse".into(), None))?);
+        assert_eq!(queued(&store), 1, "synced when allowed");
+        // A one-time code keeps its own time.
+        assert!(store.capture(&Clip::private_text("481516".into(), Some(600)))?);
+        let expiring: i64 = store.connection.query_row(
+            "SELECT count(*) FROM private_clips WHERE expires_at=0", [], |row| row.get(0))?;
+        assert_eq!(expiring, 1, "only \"correct horse\" is kept until deleted");
+
+        store.connection.execute("UPDATE private_clips SET expires_at=unixepoch()-1 WHERE expires_at>0", [])?;
+        let mut removed = store.remove_expired()?;
+        removed.sort();
+        assert_eq!(removed, ["481516", "hunter2-secret"]);
+        let left: Vec<String> = store.search("", None)?.into_iter().map(|row| row.text).collect();
+        assert_eq!(left, [PRIVATE_MASK]);
+        assert!(store.next_expiry().is_none());
+        Ok(())
+    }
 
     /// A few hundred bytes that claim 16384 × 16384 pixels (1 GiB as RGBA) must be refused
     /// from the header, before any pixel memory is allocated.
@@ -1316,7 +1519,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn restricts_new_and_existing_database_files() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("history.sqlite3");
         let store = Store::open(&path)?;
@@ -1327,7 +1532,7 @@ mod tests {
             assert_eq!(fs::metadata(&wal)?.permissions().mode() & 0o777, 0o600);
         }
         drop(store);
-        fs::set_permissions(&path, Permissions::from_mode(0o644))?;
+        crate::private_fs::set_mode(&path, 0o644)?;
         let _store = Store::open(&path)?;
         assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
         Ok(())
@@ -1337,6 +1542,8 @@ mod tests {
     fn automatic_ocr_keeps_search_text_on_the_original_image() -> Result<()> {
         let mut store = Store::open(Path::new(":memory:"))?;
         let image = |byte| Clip {
+            private: false,
+            keep: None,
             kind: Kind::Image,
             body: String::new(),
             search_text: "PNG image".into(),
@@ -1401,6 +1608,8 @@ mod tests {
         ] {
             store
                 .insert(&Clip {
+                    private: false,
+                    keep: None,
                     kind: Kind::Html,
                     body: body.into(),
                     search_text: plain.into(),
@@ -1494,6 +1703,8 @@ mod tests {
         )?);
         // The rebuilt table accepts file clips.
         store.insert(&Clip {
+            private: false,
+            keep: None,
             kind: Kind::File,
             body: "report.pdf".into(),
             search_text: "report.pdf\nPDF document".into(),
