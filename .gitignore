@@ -35,3 +35,4 @@ target/
 keystore.properties
 local.properties
 .env
+native/windows/testing/out/

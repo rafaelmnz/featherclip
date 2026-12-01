@@ -34,6 +34,12 @@ Rust with no Electron, no web view and no Java runtime on the desktop.
 
 ![History window, dark](docs/screenshots/history-dark.png)
 
+On Windows: Win+V opens the history over whatever you were doing, and the tray icon follows the taskbar's light or dark theme.
+
+![FeatherClip on Windows](docs/screenshots/windows-history.png)
+
+![Tray icon on Windows](docs/screenshots/windows-tray.png)
+
 ## Why it's different
 
 **Light on memory.** FeatherClip is native Rust with a Slint interface, drawn by its own

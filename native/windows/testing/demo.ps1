@@ -6,7 +6,7 @@ $clips = @(
   "https://www.rust-lang.org/learn",
   "fn main() {`n    println!(""Hello from FeatherClip"");`n}",
   "Grocery list: oat milk, coffee beans, basil, lemons",
-  "The quick brown fox jumps over the lazy dog 🦊"
+  "The quick brown fox jumps over the lazy dog"
 )
 $wall = Get-ChildItem "$env:WINDIR\Web\Wallpaper" -Recurse -Include *.jpg | Select-Object -First 1
 if ($wall) { [Windows.Forms.Clipboard]::SetImage([Drawing.Image]::FromFile($wall.FullName)); Start-Sleep -m 900 }

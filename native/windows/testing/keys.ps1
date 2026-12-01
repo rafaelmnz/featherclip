@@ -1,6 +1,8 @@
 # Test aid (run in the signed-in desktop session through a scheduled task): presses keys
 # with SendInput and saves a screenshot, to try FeatherClip's Win+V handling from SSH.
 # Usage: keys.ps1 -Steps "win+v","wait:800","shot:a","win","wait:800","shot:b"
+# Other steps: win, win+d, win+b, enter, esc, icons (toggles desktop icons), focus:<process>,
+# point:<x>;<y> (moves the pointer).
 param([string]$Steps, [string]$Out = "$env:USERPROFILE\fc-test")
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @"
@@ -11,8 +13,13 @@ public static class K {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string w);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 }
 "@
+[void][K]::SetProcessDPIAware()
 $log = Join-Path $Out "log.txt"
 function Front { $h=[K]::GetForegroundWindow(); $c=New-Object Text.StringBuilder 256; $t=New-Object Text.StringBuilder 256
   [void][K]::GetClassName($h,$c,256); [void][K]::GetWindowText($h,$t,256); $p=0; [void][K]::GetWindowThreadProcessId($h,[ref]$p)
@@ -25,6 +32,11 @@ foreach ($step in ($Steps -split ",")) {
     '^win$'    { Down 0x5B; Start-Sleep -m 80; Up 0x5B }
     '^focus:(.+)$' { $p=Get-Process $Matches[1] -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1
       if ($p) { [void](New-Object -ComObject WScript.Shell).AppActivate($p.Id) } }
+    '^win\+d$' { Down 0x5B; Start-Sleep -m 60; Down 0x44; Start-Sleep -m 60; Up 0x44; Start-Sleep -m 60; Up 0x5B }
+    '^point:(-?\d+);(-?\d+)$' { [void][K]::SetCursorPos([int]$Matches[1], [int]$Matches[2]) }
+    '^icons$' { $v=[IntPtr]::Zero; $w=[IntPtr]::Zero; do { $w=[K]::FindWindowEx([IntPtr]::Zero,$w,"WorkerW",[NullString]::Value); if ($w -eq [IntPtr]::Zero) { break } ; $v=[K]::FindWindowEx($w,[IntPtr]::Zero,"SHELLDLL_DefView",[NullString]::Value) } while ($v -eq [IntPtr]::Zero); if ($v -eq [IntPtr]::Zero) { $v=[K]::FindWindowEx([K]::FindWindowEx([IntPtr]::Zero,[IntPtr]::Zero,"Progman",[NullString]::Value),[IntPtr]::Zero,"SHELLDLL_DefView",[NullString]::Value) }; Add-Content $log "defview=$v"; [void][K]::SendMessage($v,0x111,[IntPtr]0x7402,[IntPtr]::Zero) }
+    '^win\+b$' { Down 0x5B; Start-Sleep -m 60; Down 0x42; Start-Sleep -m 60; Up 0x42; Start-Sleep -m 60; Up 0x5B }
+    '^enter$' { Down 0x0D; Start-Sleep -m 40; Up 0x0D }
     '^esc$'    { Down 0x1B; Start-Sleep -m 40; Up 0x1B }
     '^wait:(\d+)$' { Start-Sleep -m ([int]$Matches[1]) }
     '^shot:(\w+)$' {
