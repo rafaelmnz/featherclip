@@ -247,6 +247,15 @@ private fun SettingsPage(state: AppState) {
     var editingPort by remember { mutableStateOf(false) }
     var imageAppVersion by remember { mutableStateOf(0) }
     var pickKeep by remember { mutableStateOf(false) }
+    var pickSound by remember { mutableStateOf(false) }
+    val sounds = remember {
+        val list = runCatching { Native.obj("sounds") }.getOrNull()
+        val items = list?.optJSONArray("sounds")
+        (0 until (items?.length() ?: 0)).map { index ->
+            val sound = items!!.getJSONObject(index)
+            Triple(sound.getString("id"), sound.getString("name"), sound.getString("description"))
+        } to (list?.optString("default") ?: "")
+    }
     val askSms = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) state.setPref("otp-copy", "1")
         else state.message("FeatherClip needs to receive texts to copy their codes")
@@ -397,9 +406,14 @@ private fun SettingsPage(state: AppState) {
     SettingsCard(
         listOf(
             SRow(
-                "Sound when a clip arrives", "notifications", "blue", "A short chime, not while Do Not Disturb is on",
+                "Sound when a clip arrives", "notifications", "blue", "A short sound, not while Do Not Disturb is on",
                 Trail.Toggle(state.pref("sync-sound", "1") == "1") { state.setPref("sync-sound", if (it) "1" else "0") },
             ),
+            SRow(
+                "Notification sound", "notifications", "green", "Pick a sound and hear it",
+                Trail.Open(sounds.first.firstOrNull { it.first == state.pref(app.featherclip.Sound.PREFERENCE, sounds.second) }?.second
+                    ?: sounds.first.firstOrNull { it.first == sounds.second }?.second ?: ""),
+            ) { pickSound = true },
             SRow(
                 "Sync over the internet", "link", "green", "Through public relays on other networks, still end-to-end encrypted",
                 Trail.Toggle(state.pref("internet-sync", "1") == "1") { state.setPref("internet-sync", if (it) "1" else "0") },
@@ -413,6 +427,42 @@ private fun SettingsPage(state: AppState) {
             "+" to true, " button." to false,
         ),
     )
+    if (pickSound) {
+        val current = state.pref(app.featherclip.Sound.PREFERENCE, sounds.second)
+            .takeIf { id -> sounds.first.any { it.first == id } } ?: sounds.second
+        AlertDialog(
+            onDismissRequest = { pickSound = false },
+            title = { Text("Notification sound") },
+            text = {
+                Column {
+                    T("Tap a sound to hear it", 13.sp, color = fc.muted, modifier = Modifier.padding(start = 8.dp, bottom = 6.dp))
+                    sounds.first.forEach { (id, name, description) ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
+                                state.setPref(app.featherclip.Sound.PREFERENCE, id)
+                                state.io { app.featherclip.Sound.play(context, id) }
+                            }.padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Box(
+                                Modifier.size(20.dp).clip(CircleShape)
+                                    .border(2.dp, if (id == current) fc.primary else fc.muted, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (id == current) Box(Modifier.size(10.dp).clip(CircleShape).background(fc.primary))
+                            }
+                            Column {
+                                T(name, 15.sp, color = fc.text)
+                                T(description, 12.sp, color = fc.muted)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pickSound = false }) { Text("Done") } },
+        )
+    }
     if (editingPort) {
         TextPrompt("Sync port", state.pref("sync-port", "24940"), "1024 – 65535", number = true, onSave = {
             state.setPref("sync-port", it)

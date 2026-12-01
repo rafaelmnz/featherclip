@@ -153,14 +153,17 @@ pub fn watch(on_stale: impl FnOnce() + Send + 'static) {
         });
 }
 
-/// The binary to start again: after a package upgrade `/proc/self/exe` still points at the
-/// old, deleted file, so the installed path is used when it exists.
+/// The binary to start again, by its installed path (after a package upgrade
+/// `/proc/self/exe` points at the old, deleted file), so the process keeps its name
+/// (`featherclip`, not `exe`).
 fn restart_binary() -> std::path::PathBuf {
     let running = std::fs::read_link("/proc/self/exe").unwrap_or_default();
     let text = running.to_string_lossy();
-    match text.strip_suffix(" (deleted)") {
-        Some(installed) if std::path::Path::new(installed).is_file() => installed.into(),
-        _ => "/proc/self/exe".into(),
+    let installed = text.strip_suffix(" (deleted)").unwrap_or(&text);
+    if std::path::Path::new(installed).is_file() {
+        installed.into()
+    } else {
+        "/proc/self/exe".into()
     }
 }
 

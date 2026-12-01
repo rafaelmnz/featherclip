@@ -54,6 +54,11 @@ const INTERFACE = `<node>
       <arg type="b" direction="in"/>
       <arg type="b" direction="out"/>
     </method>
+    <method name="SlideDock">
+      <arg type="b" direction="in"/>
+      <arg type="u" direction="in"/>
+      <arg type="b" direction="out"/>
+    </method>
   </interface>
 </node>`;
 
@@ -131,6 +136,64 @@ export default class FeatherClipIntegration extends Extension {
             this._destroyTray();
             invocation.return_dbus_error(`${BUS_NAME}.TrayFailed`, error.message);
         }
+    }
+
+    // The history dock slides in the compositor, at the display's own refresh rate: the
+    // app puts its window at the final place and the Shell eases the window's picture
+    // up from (or down to) the screen edge. Moving the window itself every frame through
+    // Xwayland can't keep up with a 60 or 120 Hz display.
+    SlideDockAsync([open, duration], invocation) {
+        const actor = this._isFeatherClip(invocation) && this._dockActor();
+        if (!actor) {
+            invocation.return_value(new GLib.Variant('(b)', [false]));
+            return;
+        }
+        if (actor._featherclipMoved) {
+            actor.meta_window.disconnect(actor._featherclipMoved);
+            actor._featherclipMoved = 0;
+        }
+        actor.remove_transition('translation-y');
+        if (!actor._featherclipClip) {
+            // Keep the part pushed below the screen edge off any monitor underneath.
+            actor._featherclipClip = actor.connect('notify::translation-y', () => {
+                const shown = Math.max(0, actor.height - actor.translation_y);
+                actor.set_clip(0, 0, actor.width, shown);
+            });
+        }
+        const ease = () => actor.ease({
+            translation_y: open ? 0 : actor.height,
+            duration: Math.min(duration, 1000),
+            mode: open ? Clutter.AnimationMode.EASE_OUT_CUBIC : Clutter.AnimationMode.EASE_IN_CUBIC,
+            onStopped: () => {
+                if (open && actor.translation_y === 0)
+                    actor.remove_clip();
+            },
+        });
+        if (open && actor.translation_y === 0) {
+            // Shown off screen a moment ago: start below the edge, and once the app's move
+            // to the final place lands (or very soon anyway), slide up.
+            actor.translation_y = actor.height;
+            const start = () => {
+                if (actor._featherclipMoved)
+                    actor.meta_window.disconnect(actor._featherclipMoved);
+                actor._featherclipMoved = 0;
+                ease();
+            };
+            actor._featherclipMoved = actor.meta_window.connect('position-changed', start);
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 60, () => {
+                if (actor._featherclipMoved)
+                    start();
+                return GLib.SOURCE_REMOVE;
+            });
+        } else {
+            ease();
+        }
+        invocation.return_value(new GLib.Variant('(b)', [true]));
+    }
+
+    _dockActor() {
+        return global.get_window_actors().find(actor =>
+            actor.meta_window?.get_title() === 'FeatherClip Search' && !actor.is_destroyed?.()) ?? null;
     }
 
     _createTray() {

@@ -79,6 +79,16 @@ pub fn watch_focus(connection: &Connection, enable: bool) -> bool {
         .is_ok()
 }
 
+/// Asks the GNOME Shell integration to slide the history dock in (or out) itself, at the
+/// display's refresh rate (see `HistoryDock::set_open`). False when it can't: no dock
+/// window found, or an integration from before 0.9.1 (it is updated at the next login).
+pub fn slide_dock(connection: &Connection, open: bool, duration: std::time::Duration) -> bool {
+    let millis = u32::try_from(duration.as_millis()).unwrap_or(u32::MAX);
+    Proxy::new(connection, INTEGRATION, INTEGRATION_PATH, INTEGRATION)
+        .and_then(|proxy| proxy.call::<_, bool>("SlideDock", &(open, millis)))
+        .unwrap_or(false)
+}
+
 pub struct DragPosition {
     pub x: i32,
     pub y: i32,

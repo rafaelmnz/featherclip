@@ -454,6 +454,8 @@ struct SlideState {
     focused: bool,
     drag: Option<DragSession>,
     after_close: Option<AfterClose>,
+    /// The GNOME Shell integration slides the dock: the window stays at its final place.
+    shell_slide: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -759,6 +761,7 @@ impl HistoryDock {
                 .as_ref()
                 .map(|desktop| desktop.monitor(target.as_ref(), stage));
             state.dock = None;
+            state.shell_slide = false;
             state.focused = false;
             state.paste_target = target;
             state.previous_x11_focus = x11_focus;
@@ -787,6 +790,14 @@ impl HistoryDock {
         let to = if open { 1. } else { 0. };
         let duration = ANIMATION_DURATION.mul_f32((to - from).abs().max(0.10));
         let start = Cell::new(Instant::now());
+        // Turned around while the Shell slides it: the Shell carries on from where it is.
+        if state.shell_slide && let Some(dock) = state.dock {
+            let slid = self.session.get().is_some_and(|session| crate::gnome::slide_dock(session, open, duration));
+            if !slid {
+                state.shell_slide = false;
+                ui.window().set_position(dock.position(from));
+            }
+        }
         drop(state);
         let animation = Rc::downgrade(self);
         let view = ui.as_weak();
@@ -806,7 +817,15 @@ impl HistoryDock {
                     if ui.window().size() != size {
                         ui.window().set_size(size);
                     }
-                    ui.window().set_position(dock.position(from));
+                    // Smooth at any refresh rate: the Shell slides the window's picture, so
+                    // the window goes straight to its final place (asked first, so the Shell
+                    // already holds it below the screen edge when the move lands).
+                    state.shell_slide = from == 0.
+                        && animation
+                            .session
+                            .get()
+                            .is_some_and(|session| crate::gnome::slide_dock(session, true, duration));
+                    ui.window().set_position(dock.position(if state.shell_slide { 1. } else { from }));
                     ui.set_reveal(1.);
                     desktop.raise(id);
                     desktop.set_focus(id);
@@ -823,7 +842,9 @@ impl HistoryDock {
                 };
                 let reveal = from + (to - from) * eased;
                 state.reveal = reveal;
-                if let Some(dock) = state.dock {
+                if state.shell_slide {
+                    // The Shell moves the picture; the window stays put.
+                } else if let Some(dock) = state.dock {
                     ui.window().set_position(dock.position(reveal));
                 } else {
                     ui.set_reveal(reveal);

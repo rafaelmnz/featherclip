@@ -6,11 +6,12 @@ use crate::{FeatherClip, HistoryWindow, Screen};
 use slint::{ComponentHandle, LogicalSize, Timer, TimerMode, Weak};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
-const SCREENS: [(Screen, &str); 9] = [
+const SCREENS: [(Screen, &str); 10] = [
     (Screen::Devices, "devices"),
     (Screen::AddDevice, "join"),
     (Screen::Settings, "settings"),
     (Screen::Appearance, "appearance"),
+    (Screen::Sounds, "sounds"),
     (Screen::Storage, "storage"),
     (Screen::Ocr, "ocr"),
     (Screen::About, "about"),

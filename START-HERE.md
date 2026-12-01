@@ -1,103 +1,155 @@
-# FeatherClip 0.7.2: hand-off for the next developer
+# FeatherClip: start here
 
-You are taking over development of FeatherClip, a clipboard-history app that syncs between the owner's own devices (Linux desktop and Android) with end-to-end encryption and no server. This bundle holds the complete current source. Version 0.7.2 is built, tested and installed on the owner's devices. Your job is to continue from here: the open work is listed in section 4.
+FeatherClip is a clipboard-history app that syncs between one person's own devices
+(Linux, macOS, Windows, Android), end-to-end encrypted, with no server and no account.
+This repository holds the complete source of every app, the build and packaging scripts,
+and the notes needed to continue the work or rebuild everything from scratch. Only the
+signing keys are left out.
+
+Current release: **0.9.2** (2026-12-01; GitHub release `v0.9.2` has every package).
 
 ## 1. Read in this order
 
-0. `PROMPT.md`: the task and working rules, written to be pasted as the opening instruction.
-1. `START-HERE.md` (this file): owner rules, current state, how to build, what is open.
-2. **`DESIGN.md`: the visual rules. Every desktop platform uses the same interface; read it before touching any UI.**
-3. **`MACOS.md`: how to build the macOS app (reuse the Rust core and the Slint UI; replace only the OS layer).**
-4. `REVIEW.md`: architecture, code map, threat model, network endpoints, every change in 0.7.0 to 0.7.2, and the security findings S1–S13 with their status.
-5. `AUDIT-0.4.0.md`: an earlier audit; its owner decisions still apply.
-6. `PLAN-0.5.md`: the original multi-platform plan and product rules (macOS and Windows are still to come).
-7. `native/linux/CHANGELOG.md`: user-facing release notes (copied to `android/app/src/main/assets/CHANGELOG.md` at each release).
+1. `START-HERE.md` (this file): owner rules, state, how to work, open work.
+2. **`ARCHITECTURE.md`: how every part works**, from the database and the sync protocol
+   to each OS layer. Read this before recreating or changing an app.
+3. **`DESIGN.md`: the visual rules.** Every desktop platform uses the same interface.
+4. `BUILDING.md`: exact tool versions and build steps for every platform and package.
+5. `REVIEW.md`: threat model, network endpoints, security findings, and every change since
+   0.7.0 with where it lives and how it was verified (§4).
+6. `native/linux/CHANGELOG.md`: user-facing release notes (also shown in the apps; copied to
+   `android/app/src/main/assets/CHANGELOG.md`).
+7. Background, older: `MACOS.md` (how the macOS port was planned), `PLAN-0.5.md` (product
+   rules from the multi-platform plan), `AUDIT-0.4.0.md` (owner decisions from an early audit).
+8. `PROMPT.md`: a ready-made opening instruction for an AI taking over the project.
 
-## 2. Owner rules (do not break these)
+## 2. Owner rules (don't break these)
 
-- **Same design everywhere.** New platforms reuse `native/desktop/ui/featherclip.slint` and its colours, font, icons and layout (`DESIGN.md`). Do not invent a new look, use native AppKit/SwiftUI/WinUI controls, or redraw the icons. Compare your screenshots with `docs/design/screens/` before calling UI work done.
-- **Original work only.** FeatherClip must never resemble, port or borrow from CrossPaste (code, screens, wording). The app name has no suffix.
-- **Shares add straight away.** Android "Share › FeatherClip" must not ask for confirmation (an external review proposed a dialog; the owner rejected it).
-- **Privacy:** never put the owner's name, e-mail or home addresses in code, requests or bundles. Outbound requests use generic User-Agents ("FeatherClip Link Preview", "FeatherClip (library update check)").
-- **Signing:** the release keystore (`android/featherclip-release.jks`, `android/keystore.properties`) is deliberately not in this bundle. Build the debug variant, or ask the owner to sign.
-- **Commits:** the code is in a private GitHub repository. Commit only when the owner asks. Also record every change in `REVIEW.md` section 4 and the changelog.
-- **Releases:** bump `native/Cargo.toml` (workspace version) and `android/app/build.gradle.kts` (`versionCode`: 0.7.2 → 702, and `versionName`), update `Cargo.lock`, add a changelog entry, and copy it to the Android assets.
-- **Latest libraries,** betas allowed (`PLAN-0.5.md`).
-- **Verify on real UI** before calling a UI change done (emulator for Android, the desktop for Linux) and say plainly what was and wasn't checked.
+- **Same design everywhere.** The desktop apps compile one Slint file,
+  `native/desktop/ui/featherclip.slint`. Don't create another UI (no SwiftUI, AppKit
+  views, WinUI, web views, Electron/Tauri, second `.slint` file). Don't change colours,
+  fonts, spacing, layout, animations or icons unless the owner asks. A platform difference
+  goes through an `in property` with the Linux behaviour as default. Android follows the
+  same design in Compose.
+- **Original work only.** FeatherClip must never resemble, port or borrow from CrossPaste
+  (code, screens, wording). The app name has no suffix.
+- **Shares add straight away.** Android Share › FeatherClip never asks for confirmation.
+- **Privacy:** never put the owner's name, e-mail, addresses or device details in code,
+  requests, logs, commits or releases. Outbound requests use generic User-Agents
+  ("FeatherClip Link Preview", "FeatherClip (library update check)").
+- **Icons:** `assets/icon/*.svg` is the owner's artwork. Never modify it; render sizes from it.
+- **Signing:** the Android keystore (`android/featherclip-release.jks`,
+  `android/keystore.properties`) and the macOS certificate stay out of the repository.
+- **Sync compatibility:** 0.7.x and later peers must keep syncing. Don't change the wire
+  format; add fields with `#[serde(default)]`.
+- **Commits and releases only when the owner asks.** Record every change in `REVIEW.md`
+  §4 and user-facing ones in the changelog.
+- **Releases:** bump `native/Cargo.toml` (`[workspace.package] version`) and
+  `android/app/build.gradle.kts` (`versionCode`, e.g. 0.9.1 → 901, and `versionName`), run
+  `cd native && cargo update --workspace --offline`, rename the changelog's "Unreleased"
+  heading to the version **before** the final builds (the changelog is compiled into the
+  apps), copy it to the Android assets, build every package (`BUILDING.md`), and publish a
+  GitHub release `vX.Y.Z` with all files, the changelog notes and SHA-256s.
+- **Latest libraries,** betas allowed, pinned in `native/Cargo.lock` and the Gradle files.
+- **Prove it works.** Clippy with `-D warnings` and the tests must stay green. UI changes
+  are checked with real renders (`./build/preview.sh`, `FEATHERCLIP_SNAPSHOTS`), and
+  behaviour on real devices. Say plainly what was and wasn't checked.
 
-## 3. Current state (2026-11-29)
+## 3. State (0.9.2)
 
-- **macOS port, step 1 done:** the shared desktop code lives in `native/desktop/` (crate `featherclip-desktop`: the Slint UI, `App`, screens, previews, characters, the `Platform` trait). `native/linux/` is the Linux layer on top. Linux is unchanged in behaviour: clippy clean, tests Linux 13 + desktop 1 + core 27 (2 ignored), preview renders byte-identical, `.deb` builds. See `REVIEW.md` §4 "Unreleased".
-- **macOS port, step 2 done:** `native/macos/` (crate `featherclip-macos`) opens the main window (traffic lights on the sidebar) and the history window (bottom of the pointer's screen, all Spaces). Everything else reports "Not available on macOS yet". Build: `cd native && cargo build -p featherclip-macos`; screenshots without Screen Recording: `FEATHERCLIP_SNAPSHOTS=<folder> FEATHERCLIP_DATA_DIR=<scratch> target/debug/featherclip-macos`.
-- **macOS port, step 3 done:** clipboard history, copy/cut/paste (Accessibility), hold ⌘V (Settings › Shortcuts: switch and 300 ms–1 s hold time) plus an optional key shortcut through one event tap, menu bar icon, single instance (Unix socket), launch at login. Dev builds: `build/step3/FeatherClip.app`, signed with "FeatherClip Dev" so Accessibility survives rebuilds.
-- **macOS port, steps 4 to 6 done:** sync works (owner checked). Vision OCR, Add file panel, chime, drag-out, icon. `tools/build-macos.sh` builds `native/dist/FeatherClip.app` and the DMG (self-signed "FeatherClip Dev"). Installed in /Applications; the DMG is in `~/Claude AI/apps/featherclip`. Open: Developer ID signing and notarization (needs the owner's Apple account).
-- **macOS decisions (owner, 2026-11-29):** default history shortcut on macOS is holding ⌘V for longer than 500 ms, with a switch in Settings and a hold time from 300 ms to 1 s (needs an event tap and Accessibility permission; a quick ⌘V then pastes on key-up). Development builds are signed with the self-signed "FeatherClip Dev" certificate in the owner's login keychain; ask before anything involving the Apple account.
+| Platform | State |
+|---|---|
+| Linux (GNOME, Ubuntu 22.04+) | Released, arm64 and amd64 `.deb`. Installed and used daily on a Galaxy Book4 Edge (Ubuntu, GNOME 51) |
+| macOS 14+ (Apple silicon) | Released `.dmg`, self-signed ("FeatherClip Dev"). Developer ID signing and notarization need the owner's Apple account |
+| Windows 11 | Released for Arm64 (tested on the Book4 Edge) and x64 (built and packaged, not yet run on an Intel/AMD PC). Not code-signed |
+| Android 12+ | Released arm64 APK (owner's keystore). Tested on emulators and the owner's phone |
 
-Earlier (2026-11-26):
+New in 0.9.2: a notification sound picker on every platform (sounds generated in
+`core/src/sound.rs`, default Low duet), and the Linux history slide animated by GNOME Shell
+at the display's refresh rate (extension version 12, `SlideDock`).
 
-- Clippy clean with `-D warnings --all-targets`. Tests: core 27 passed (2 ignored, internet only), Linux 14 passed.
-- Android release build succeeds (minSdk 31, targetSdk 37). Shares, the image picker, Libraries and About were checked on an API 36 foldable emulator.
-- Linux `.deb` (arm64) installed on the owner's GNOME laptop; the new history-window icon was checked there.
-- Release hashes: `REVIEW.md` section 3.
+## 4. Build, test, check
 
-### Build and test
-
-From the repository root (details and the icon/relay commands: `REVIEW.md` section 3). Include `-p featherclip-desktop` in the clippy and test commands:
+Exact versions and every platform's steps: `BUILDING.md`. The usual loop, from the
+repository root:
 
 ```sh
+# Linux, in Docker (image: docker build -t featherclip-build build/)
 ./build/check-linux.sh "cargo clippy --locked -p featherclip -p featherclip-desktop -p featherclip-core --all-targets -- -D warnings"
 ./build/check-linux.sh "cargo test --locked -p featherclip-core -p featherclip-desktop -p featherclip"
-./build/release.sh arm64            # Docker; writes native/dist/featherclip_<version>_arm64.deb
-./tools/build-android.sh            # cargo-ndk (arm64, API 31) + Gradle assembleRelease; needs the keystore
-cd android && ./gradlew assembleDebug   # without the keystore (run build-android.sh's cargo-ndk step first)
+./build/release.sh arm64          # or amd64; WIPES native/dist, so build the .deb first
+# macOS (native)
+(cd native && cargo clippy --locked -p featherclip-desktop -p featherclip-macos --all-targets -- -D warnings)
+./tools/build-macos.sh            # native/dist/FeatherClip.app and the .dmg
+# Windows, cross-compiled on the Mac
+(cd native && ../tools/cargo-windows.sh clippy --locked -p featherclip-windows --all-targets -- -D warnings)
+./tools/build-windows.sh          # Arm64; ./tools/build-windows.sh x64 for Intel/AMD
+# Android
+./tools/build-android.sh          # needs the release keystore; see BUILDING.md for debug builds
+# UI renders without a desktop
+./build/preview.sh <folder>
 ```
 
-- `build-android.sh` sources the owner's env script when present and copies the APK to `~/Downloads`; outside that machine, set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` yourself.
-- Before `release.sh`, touch `native/desktop/build.rs` so the packaged changelog is refreshed (the build script moved there in macOS step 1).
-- Update `Cargo.lock` offline after a version bump: `cd native && cargo update --workspace --offline`.
-- Icons are rendered from `assets/icon/*.svg` by `tools/icons/render-icons.js`; run `npm ci` in `tools/icons` first (it needs Playwright's Chromium). The SVGs are the owner's artwork: don't modify them.
+Development aids: `FEATHERCLIP_DATA_DIR=<folder>` (separate data), `FEATHERCLIP_DEBUG=1`
+(logs), `FEATHERCLIP_SNAPSHOTS=<folder>` (renders every screen of the real app, including
+Security and Libraries at several widths, then quits; on Linux stop the running instance
+first, it's single-instance).
 
-### Things learned the hard way
+## 5. Things learned the hard way
 
-- **GNOME has no Wayland data-control protocol** (GNOME 51 advertises only `wl_data_device_manager` and `zwp_primary_selection_device_manager_v1`). Clipboard observation goes through XWayland/XFixes there; that is why item 1 below is blocked.
-- **Loupe's AppArmor profile denies `/run/user/**`**, so desktop "Open image" copies live in `~/.cache/featherclip/open`.
-- **Android share URIs** are readable only through the grant given to `ShareActivity`; keep the activity alive until the read finishes (it does, via `lifecycleScope`).
-- `adb shell am start --grant-read-uri-permission` cannot grant MediaStore URIs; test shares from a real app (Gallery) instead.
-- The pairing test relies on `cfg(test)` values (3 failures, 50 ms pause, no internet); the app uses 20 and 2 s.
-- Pairing waits for a person: every read on a `Channel` has a 3 s limit, so anything that waits for an answer must use `Channel::wait_for_data`. Test the internet path for real (Mac node ↔ Android emulator: `core/examples/node.rs`, `join <code>`), because tests stay offline.
+- **GNOME has no Wayland data-control protocol**, so the Linux clipboard is observed
+  through XWayland (XFixes), and FeatherClip's windows are X11 windows on purpose.
+- **XWayland pointer size:** use the scaled `Xcursor.size` that gnome-settings-daemon
+  publishes for X clients, and watch it (it can arrive after FeatherClip starts at login).
+- **Moving an X11 window every frame is choppy** on a 120 Hz screen. The Linux slide is
+  animated by GNOME Shell (`SlideDock`). A changed GNOME extension only loads after the
+  user logs out and back in.
+- **Slint doesn't size wrapped text by width inside layouts.** `SettingsCard` puts the
+  description in a box as tall as the text's wrapped height, and the row's minimum height
+  follows its content. Binding the text's width directly causes a binding loop.
+- **Windows:** a normal process can't hook keys or paste over elevated apps. The optional
+  admin mode runs a copy in Program Files from a scheduled task, and it has to be refreshed
+  after each update (Windows asks once). Explorer's Win+V is disabled through
+  `DisabledHotkeys` and restored on uninstall.
+- **Windows cross-build:** cargo-xwin's own environment breaks ring on Arm64. Use
+  `tools/cargo-windows.sh`. `makensis` needs a UTF-8 locale.
+- **macOS:** holding ⌘V needs an event tap and Accessibility. A stable self-signed
+  certificate keeps that permission across rebuilds.
+- **Loupe's AppArmor profile denies `/run/user/**`**, so "Open image" copies live in
+  `~/.cache/featherclip/open`.
+- **Android share URIs** are readable only through the grant given to `ShareActivity`.
+  `adb shell am start --grant-read-uri-permission` can't grant MediaStore URIs, so test
+  shares from a real app.
+- **Pairing waits for a person:** every read on a `Channel` has a 3 s limit, so waits for
+  an answer use `Channel::wait_for_data`. Tests stay offline, so test the internet path for
+  real (`native/core/examples/node.rs`, `join <code>`, against the Android emulator).
+- `build/release.sh` deletes `native/dist`. Copy packages out before the next build.
 
-## 4. Open work
+## 6. Open work
 
-Status after two external reviews (their findings are merged; see `REVIEW.md` "0.7.2"). Suggested order: 3, then 5 and 4 once the owner decides. 0.8.0 also replaced pairing (8-character code, network search, internet fallback, Allow step): see `REVIEW.md` "0.8.0".
+| Item | State | Notes |
+|---|---|---|
+| Native clipboard observation on Wayland | Blocked on GNOME | Needs `ext-data-control-v1`. Would help KDE only; keep the XFixes path |
+| Encrypt local history and device identity | Needs owner decisions | Keyring/Keystore, FTS5, migration, recovery, background sync while locked |
+| First-run privacy choices (link previews, internet relay) | Needs owner decisions | Keep saved preferences on upgrade. Related: S1 in `REVIEW.md` |
+| Code signing (Developer ID + notarization, Windows Authenticode) | Needs the owner's accounts | |
+| Windows x64 and Linux amd64 on real hardware | To test | Built and packaged since 0.9.1 |
+| KDE and other desktops | Untested | Tray uses StatusNotifierItem outside GNOME |
+| Security findings S1 (stable iroh id) and S11 (library update check) | Open | `REVIEW.md` §6 |
 
-| # | Item | Status | Entry points | Notes |
-|---|---|---|---|---|
-| 1 | Observe clipboard natively on Wayland | **Blocked on GNOME** | `native/linux/src/clipboard.rs` (`ClipboardService::start`, `PollSchedule`) | Needs `ext-data-control-v1` / `wlr-data-control`; GNOME lacks both. Could help on KDE only; keep the XFixes path and the backing-off poll as fallback. |
-| 2 | Keyboard navigation that respects focus in the history window | **Done** | `native/desktop/ui/featherclip.slint` (`handle-navigation`), `desktop/src/keyboard_tests.rs` | Search and clips are two keyboard zones (Up/Shift+Tab and Down/Tab switch); see `REVIEW.md` §4. |
-| 3 | Load sync payloads only when the peer asks for them | Feasible | `native/core/src/sync.rs` (`outgoing`, `push`), `sync_tests.rs` | Send the header first; read body/image BLOB only after a "full" reply. Must stay compatible with 0.7.x peers and handle edits/deletes between header and fetch. |
-| 4 | Encrypt local history and device identity | Needs owner decisions | `history.rs Store::open`, `devices.rs State::open`, `storage.rs`, `engine.rs` | Keyring (Linux) / Keystore (Android); FTS5, WAL/SHM, migration, recovery and background sync while locked. Ask the owner about recovery before building. |
-| 5 | First-run privacy choices (link previews, internet relay) | Needs owner decisions | `devices.rs Options::from_store`, `INTERNET_PREFERENCE`, `link_preview.rs`, Linux `previews.rs`, Android `History.kt rememberPreview` | Keep explicit saved preferences on upgrade. Related: S1, the stable iroh endpoint id. |
-| 6 | Standalone UI preview | **Done** | `tools/ui-preview`, `build/preview.sh` | Renders the real Slint UI headless, natively on macOS or Linux: `./build/preview.sh docs/design/screens`. Keep its sample data in step with the UI structs. |
-| 7 | Device validation and resource measurements | Needs hardware | — | Android 12 device, Galaxy Z Fold 7, KDE session; idle wakeups and peak memory vs 0.7.1. |
-| — | macOS app | **Done** (0.7.2 dev build; Developer ID and notarization pending the owner) | `MACOS.md`, `DESIGN.md`, `native/desktop/src/lib.rs` (`Platform`) | Apple silicon, macOS 14+. Same UI as Linux. `native/macos/`. Build: `tools/build-macos.sh`. |
-| — | Windows app | **Released in 0.9.0** (cross-compiled; tried on a Galaxy Book4 Edge) | `native/windows/`, `tools/build-windows.sh`, `REVIEW.md` §4 "Windows" | Arm64, Windows 11. Same UI. Default shortcut: Win+V (no hold Ctrl+V on Windows). Optional "Work over administrator windows" setting (scheduled task with admin rights). Open: code signing. |
+## 7. Repository layout
 
-Also open from `REVIEW.md` section 6: S1 (stable iroh id, privacy) and S11 (owner may want the library update check removed).
-
-## 5. Bundle layout
-
-| Folder | Contents |
+| Path | Contents |
 |---|---|
-| `native/core/` | Rust core shared by every platform: storage, sync, pairing, Noise transport, iroh relay, link previews, HTTP, OCR downloads |
-| `native/windows/` | Windows desktop app (Win32 layer on `desktop/`), icon, manifest, NSIS installer script |
-| `native/linux/` | Linux desktop app (Rust and Slint), GNOME Shell extension (`gnome-extension/`), `.deb` packaging, changelog |
-| `native/android/` | Rust JNI library used by the Android app (`engine.rs`) |
-| `android/` | Android app (Kotlin, Jetpack Compose), manifest, resources, Gradle build (keystore excluded) |
+| `native/core/` | Rust core shared by every platform: storage, sync, pairing, Noise, iroh relay, link previews, HTTP, OCR downloads, sounds |
+| `native/desktop/` | Shared desktop app: the Slint UI, `App`, screens, the `Platform` trait |
+| `native/linux/` | Linux layer, GNOME Shell extension (`gnome-extension/`), `.deb` packaging, changelog |
+| `native/macos/` | macOS layer (AppKit) |
+| `native/windows/` | Windows layer (Win32), icon, manifest, NSIS installer script |
+| `native/android/` | Rust JNI library for the Android app |
+| `android/` | Android app (Kotlin, Compose), Gradle build (keystore excluded) |
 | `assets/icon/` | The owner's icon artwork (SVG) |
-| `docs/design/` | Renders of the current UI (`screens/`, light and dark) and the approved mockups for macOS, Linux and Windows |
-| `mockups/` | All approved 0.5 mockups (Android, desktop); content may be older than the code |
-| `tools/` | Icon rendering, emoji and library list generators, Android build script, UI preview tool, mockup renderer |
-| `build/` | Docker-based Linux build, check, release and preview scripts |
-| `SHA256SUMS` | Checksums of every file in the bundle |
-
-`native/Cargo.lock` and the Gradle files pin every dependency version.
+| `docs/` | README screenshots and UI renders (`docs/design`) |
+| `mockups/` | Approved early mockups (content may be older than the code) |
+| `tools/` | Platform build scripts, icon renderer, emoji and library list generators, UI preview |
+| `build/` | Docker image and Linux build/check/release/preview scripts, Unicode data, macOS test helpers |

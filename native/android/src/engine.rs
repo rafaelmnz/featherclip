@@ -269,6 +269,7 @@ fn preference_keys() -> &'static [(&'static str, &'static str)] {
         ("autostart", "1"),
         ("screenshots", "0"),
         ("sync-sound", "1"),
+        (featherclip_core::sound::PREFERENCE, featherclip_core::sound::DEFAULT),
         (devices::INTERNET_PREFERENCE, "1"),
         ("clear-phone-clipboard", "1"),
         (storage::CLEANUP_EVERYWHERE, "0"),
@@ -328,6 +329,12 @@ fn set_preference(engine: &mut Engine, key: &str, value: &str) -> Result<()> {
         }
         "auto-ocr" => engine.store.set_auto_ocr(value == "1")?,
         "keep-images-days" => engine.store.set_value(key, &numeric(1, 365)?.to_string())?,
+        featherclip_core::sound::PREFERENCE => {
+            if featherclip_core::sound::normalize(value) != value {
+                return Err("Unknown sound".into());
+            }
+            engine.store.set_value(key, value)?;
+        }
         featherclip_core::history::PRIVATE_KEEP => {
             let seconds = numeric(0, 86_400)?;
             if !featherclip_core::history::PRIVATE_KEEP_CHOICES.contains(&seconds) {
@@ -617,6 +624,13 @@ fn dispatch(request: &Value) -> Result<Value> {
                 json!({"ok": true})
             }
             "preferences" => preferences(engine),
+            "sounds" => json!({
+                "default": featherclip_core::sound::DEFAULT,
+                "sounds": featherclip_core::sound::SOUNDS
+                    .iter()
+                    .map(|(id, name, description)| json!({"id": id, "name": name, "description": description}))
+                    .collect::<Vec<_>>(),
+            }),
             "setPreference" => {
                 set_preference(engine, text(request, "key")?, text(request, "value")?)?;
                 preferences(engine)
@@ -732,7 +746,10 @@ pub fn bytes(request: &str) -> Vec<u8> {
     };
     let result: Result<Option<Vec<u8>>> = (|| match text(&request, "op")? {
         "clipboardImage" => Ok(CLIPBOARD_IMAGE.lock().unwrap().take()),
-        "chime" => Ok(Some(featherclip_core::sound::chime_wav())),
+        // A sync sound by id (Settings › Notification sound); the default when none is given.
+        "chime" => Ok(Some(featherclip_core::sound::wav(
+            request.get("sound").and_then(Value::as_str).unwrap_or(featherclip_core::sound::DEFAULT),
+        ))),
         op => with_engine(|engine| match op {
             "image" => engine.store.preview_png(
                 number(&request, "id")? as i32,

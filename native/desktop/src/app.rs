@@ -102,6 +102,7 @@ impl<P: Platform> App<P> {
                 | Screen::Files
                 | Screen::Shortcuts
                 | Screen::SyncPort
+                | Screen::Sounds
         ));
         // New devices are accepted only while the Pairing screen is open.
         if screen == Screen::Pairing {
@@ -259,6 +260,17 @@ impl<P: Platform> App<P> {
         match row.action {
             RowAction::Open => self.navigate(row.target),
             RowAction::Command => self.command(row.key.as_str()),
+            RowAction::Radio => {
+                if let Some(id) = row.key.as_str().strip_prefix(screens::SOUND_KEY_PREFIX) {
+                    let id = featherclip_core::sound::normalize(id);
+                    if let Err(error) = self.store.borrow().set_value(featherclip_core::sound::PREFERENCE, id) {
+                        self.set_status(error.to_string());
+                        return;
+                    }
+                    P::play_sound(id, true);
+                    self.update_settings();
+                }
+            }
             RowAction::Toggle => {
                 let key = row.key.as_str();
                 if key == screens::PASTE_ACCESS_KEY {
@@ -1452,7 +1464,7 @@ impl<P: Platform> App<P> {
             return;
         }
         self.last_sound.set(Some(std::time::Instant::now()));
-        P::play_chime();
+        P::play_sound(screens::selected_sound(&self.store.borrow()), false);
     }
 
     /// One file from + › Add file: a picture becomes an image clip (named after the file)

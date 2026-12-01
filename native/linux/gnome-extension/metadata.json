@@ -1,7 +1,7 @@
 {
   "uuid": "featherclip@featherclip.local",
   "name": "FeatherClip Integration",
-  "version": 11,
+  "version": 12,
   "description": "Adds the FeatherClip top-bar icon, positions history on the focused display, and pastes into the original window.",
   "shell-version": ["46", "47", "48", "49", "50", "51"]
 }

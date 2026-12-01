@@ -186,8 +186,9 @@ pub trait Platform: Sized + 'static {
     fn open_path(path: &Path) -> history::Result<()>;
     /// Private folder for the copies "Open image" hands to the image viewer.
     fn viewer_directory() -> Option<PathBuf>;
-    /// Plays the sync chime (on a thread of its own), unless the desktop is in Do Not Disturb.
-    fn play_chime();
+    /// Plays a sync sound (`featherclip_core::sound` id) on a thread of its own. Unless
+    /// `preview` (picked in Settings), not while the desktop is in Do Not Disturb.
+    fn play_sound(id: &str, preview: bool);
 
     /// OCR: whether a language can be used now (Linux: its Tesseract pack is installed).
     fn ocr_available(language: &OcrLanguage) -> bool;

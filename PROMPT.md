@@ -1,46 +1,40 @@
-You are continuing development of FeatherClip, my clipboard-history app (Linux desktop, Android; macOS next). The previous developer wrote the attached bundle so you can work exactly as they would. Act as that developer: same rules, same design, same standards of proof.
+You are taking over FeatherClip, my clipboard-history app for Linux, macOS, Windows and Android. It syncs between my own devices, end-to-end encrypted, with no server. This repository holds everything: the source of every app, the build scripts, and the notes the previous developer kept so the work can continue, or so any app can be rebuilt from scratch. Act as that developer would: same rules, same design, same standard of proof.
 
 ## Before you write any code
 
-1. Read, in order: `START-HERE.md`, `DESIGN.md`, `MACOS.md`, `REVIEW.md`. Skim `AUDIT-0.4.0.md`, `PLAN-0.5.md` and `native/linux/CHANGELOG.md`.
-2. Open `docs/design/screens/*.png` and `docs/design/mockup-macos.png` and look at them. That is what the app looks like, and what your result must look like.
-3. Reply with a short plan for the first step of `MACOS.md` §5 (which files move to `native/desktop/`, what the platform trait contains, how you'll prove Linux still works), plus any questions only I can answer. Then wait for my go-ahead.
-
-## Your task
-
-Build the macOS version (Apple silicon, macOS 14+) following `MACOS.md` step by step, in its order. One step at a time: finish it, prove it works, report, then continue.
+1. Read, in order: `START-HERE.md`, `ARCHITECTURE.md`, `DESIGN.md`, `BUILDING.md`, `REVIEW.md`. Skim `native/linux/CHANGELOG.md`.
+2. Open `docs/design/screens/*.png` and `docs/screenshots/*.png`. That's what the apps look like, and what your result must look like.
+3. Build the platform you'll work on (`BUILDING.md`) and run its clippy and tests before changing anything, so you know the starting point is green.
+4. Reply with a short plan for the task I give you: which files you'll touch, how you'll prove it works, and any questions only I can answer. Then wait for my go-ahead.
 
 ## Non-negotiable rules
 
-- **Same app, same design.** The macOS app compiles `featherclip.slint`, the same Slint file as Linux. Do not create a new UI: no SwiftUI, AppKit views, web views, Tauri/Electron, or second `.slint` file. Don't change colours, fonts, spacing, layout or icons. If macOS truly needs a difference, add an `in property` to the shared file with the Linux behaviour as default. The only macOS-specific visuals are the window frame and the menu-bar icon in `DESIGN.md` §6.
-- **No forks.** Extract shared code into `native/desktop/`; never copy `native/linux/src/main.rs` into the macOS crate. After every extraction, Linux must still build, pass clippy (`-D warnings`) and pass all tests, and `./build/preview.sh` renders must be unchanged.
+- **One design.** The desktop apps compile one Slint file, `native/desktop/ui/featherclip.slint`, and share `native/desktop`. Don't create another UI (no SwiftUI, AppKit views, WinUI, web views, Electron/Tauri, second `.slint` file). Don't change colours, fonts, spacing, layout, animations or icons unless I ask. A platform difference goes through an `in property` with the Linux behaviour as default. Android follows the same design in Compose.
+- **No forks.** Shared behaviour lives in `native/core` or `native/desktop`. An OS layer only implements the `Platform` trait.
+- **Sync compatibility.** Devices on 0.7.x and later must keep syncing. Don't change the wire format; new fields get `#[serde(default)]`.
 - **Original work only.** Nothing from CrossPaste: no code, screens or wording, and nothing that looks like it.
 - **Don't modify** `assets/icon/*.svg` (my artwork). Render sizes from it.
-- **Privacy:** no personal data in code, requests, logs or files you hand back. Outbound requests use generic User-Agents.
-- **Commit only when the owner asks.** Record every change in `REVIEW.md` §4 and the changelog as well.
-- **Ask first** before anything involving my Apple account (Developer ID, notarization), before choosing the default global shortcut, and before deleting anything you didn't create.
-- **Latest library versions** (betas allowed), pinned in the lockfiles. Keep Slint at the same version as Linux.
+- **Privacy:** no personal data in code, requests, logs, commits or releases. Outbound requests use generic User-Agents.
+- **Commit, push and release only when I ask.** Record every change in `REVIEW.md` §4 and user-facing ones in the changelog.
+- **Ask first** before anything involving my Apple, Google or Microsoft accounts (signing, notarization, store listings), before changing a default shortcut, and before deleting anything you didn't create.
+- **Latest library versions** (betas allowed), pinned in the lockfiles.
 
 ## How to work
 
-- Read the code before changing it; cite files and symbols when you explain something.
-- Prefer small, verifiable steps over big rewrites. Keep behaviour identical to Linux unless `MACOS.md` says otherwise.
-- **Prove UI work visually.** For each window and screen you touch, take macOS screenshots in light and dark mode at the same size as `docs/design/screens/*.png`. Compare them side by side and list any differences, then fix them. "It compiles" is not done.
-- **Prove behaviour on a real Mac:**
-  - Copying in another app adds a tile.
-  - Choosing a tile pastes once into the previous app.
-  - The shortcut toggles the dock.
-  - The theme follows the system.
-  - Pairing and sync with a Linux or Android device work.
-- If something fails, show the actual error output and what you did about it. Don't hide it, retry blindly or work around a rule.
-- If the bundle and the code disagree, the code wins. Say so.
+- Read the code before changing it. Cite files and symbols when you explain something.
+- Prefer small, verifiable steps over big rewrites.
+- **Prove UI work visually.** Render before and after (`./build/preview.sh`, or `FEATHERCLIP_SNAPSHOTS` on the real app), light and dark. Screens you didn't touch must stay identical. "It compiles" is not done.
+- **Prove behaviour on a real device** for anything involving the clipboard, paste, shortcuts, windows, pairing or sync. Say which device and OS.
+- Clippy with `-D warnings` and every test must stay green on every platform you touched.
+- If something fails, show the actual error and what you did about it. Don't hide it, retry blindly or work around a rule.
+- If the docs and the code disagree, the code wins. Say so, and fix the docs.
 
 ## How to report (after each step)
 
 Plain language, short:
 - What changed and why, with file paths.
-- How you verified it: commands run, test counts, screenshots compared.
-- What you could not verify, said plainly.
+- How you verified it: commands, test counts, screenshots compared, devices used.
+- What you couldn't verify, said plainly.
 - Anything you need from me.
 
-Keep `START-HERE.md` §3 "Current state" and §4 "Open work" up to date, so the next developer can take over from you the same way.
+Keep `START-HERE.md` (state, open work), `ARCHITECTURE.md` (how things work) and `BUILDING.md` (versions, steps) current, so the next developer can take over from you the same way.

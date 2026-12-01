@@ -24,6 +24,7 @@ Rust with no Electron, no web view and no Java runtime on the desktop.
 - **One-time codes on Android.** Optional: when a text message brings a sign-in code,
   FeatherClip copies just the code and clears it after 10 minutes.
 - **Emoji and symbol pickers**, searchable by name, with a "Most recent" row.
+- **A soft sound when a clip arrives** from another device, picked from seven in Settings (or off).
 - **Light and dark**, and the same interface on every desktop platform.
 
 | | |
@@ -117,6 +118,10 @@ platform. A clean build of the Linux package matches the released one byte for b
 | `assets/icon` | Icon artwork |
 | `tools`, `build` | Build, packaging and icon scripts |
 
-For working on the code, read [`START-HERE.md`](START-HERE.md) (state, rules, open work),
-[`DESIGN.md`](DESIGN.md) (visual rules) and [`REVIEW.md`](REVIEW.md) (architecture,
-threat model, change log). Release notes: [`native/linux/CHANGELOG.md`](native/linux/CHANGELOG.md).
+For working on the code or rebuilding the apps (people and AI assistants alike), read
+[`START-HERE.md`](START-HERE.md) (rules, state, open work),
+[`ARCHITECTURE.md`](ARCHITECTURE.md) (how every part works, from the database and sync
+protocol to each OS layer), [`DESIGN.md`](DESIGN.md) (visual rules),
+[`BUILDING.md`](BUILDING.md) (tool versions and build steps) and [`REVIEW.md`](REVIEW.md)
+(threat model and every change with how it was verified). [`PROMPT.md`](PROMPT.md) is a
+ready-made opening instruction for an AI taking over the project. Release notes: [`native/linux/CHANGELOG.md`](native/linux/CHANGELOG.md).

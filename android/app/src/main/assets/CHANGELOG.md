@@ -1,5 +1,11 @@
 # FeatherClip changelog
 
+## 0.9.2
+
+- Notification sound: Settings › Notification sound lets you pick the sound played when a clip arrives from another device, and hear each one first. Seven sounds, all soft; the new default is Low duet. The original chime is still there as Classic chime.
+- Linux: the history window slides up and down smoothly at your screen's refresh rate (60, 120 Hz or more). GNOME Shell now animates the slide; log out and back in once after updating so it loads the new FeatherClip Integration.
+- Linux: after restarting itself to match the pointer size, FeatherClip keeps its name in process lists.
+
 ## 0.9.1
 
 - Private text stays private: deleting or expiring a password or one-time code that never left this device no longer tells your other devices anything about it, and private text is never searchable, also after editing it or copying it again as private.

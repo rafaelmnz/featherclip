@@ -1,5 +1,5 @@
 [toolchain]
-# The Rust release FeatherClip 0.7.2 is built and tested with (see BUILDING.md).
+# The Rust release FeatherClip is built and tested with (see BUILDING.md).
 channel = "1.100.0"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

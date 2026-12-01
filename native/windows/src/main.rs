@@ -522,8 +522,8 @@ mod app {
                 .map(|folder| folder.join(r"FeatherClip\Cache\open"))
         }
 
-        fn play_chime() {
-            files::play_chime();
+        fn play_sound(id: &str, preview: bool) {
+            files::play_sound(id, preview);
         }
 
         fn ocr_available(language: &OcrLanguage) -> bool {

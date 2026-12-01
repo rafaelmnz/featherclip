@@ -1,14 +1,30 @@
 # Building FeatherClip
 
-Everything needed to build FeatherClip 0.7.2 is in this repository: the Rust core, the
-shared desktop app (Slint UI), the Linux and macOS layers, the Android app, the icons,
+Everything needed to build FeatherClip is in this repository: the Rust core, the
+shared desktop app (Slint UI), the Linux, macOS and Windows layers, the Android app, the icons,
 the build and packaging scripts, and the notes of every change (`REVIEW.md` §4, the
 changelogs in `native/linux/CHANGELOG.md` and `android/app/src/main/assets/CHANGELOG.md`).
 The only things left out are signing keys: bring your own (see "Signing").
 
-Read `START-HERE.md` first for the layout and the project's rules.
+Read `START-HERE.md` first for the layout and the project's rules, and `ARCHITECTURE.md`
+for how the pieces fit together.
 
-## Exact versions used for 0.7.2
+Every release is built on one Mac (Apple silicon): macOS natively, Linux in Docker,
+Windows cross-compiled, Android with cargo-ndk and Gradle.
+
+| Package | Command | Output in `native/dist/` |
+|---|---|---|
+| Linux arm64 | `./build/release.sh arm64` | `featherclip_<version>_arm64.deb` |
+| Linux amd64 | `./build/release.sh amd64` | `featherclip_<version>_amd64.deb` |
+| macOS | `./tools/build-macos.sh` | `FeatherClip.app`, `FeatherClip-<version>-macos-arm64.dmg` |
+| Windows Arm64 | `./tools/build-windows.sh` | `FeatherClip-<version>-windows-arm64-setup.exe`, `.zip` |
+| Windows x64 | `./tools/build-windows.sh x64` | `FeatherClip-<version>-windows-x64-setup.exe`, `.zip` |
+| Android | `./tools/build-android.sh` | APK in `android/app/build/outputs/apk/release/` (copied to `~/Downloads`) |
+
+`build/release.sh` deletes `native/dist` first: build the `.deb` files first, or copy each
+package out before the next build.
+
+## Exact versions used (0.9.2)
 
 | Tool | Version | Pinned by |
 |---|---|---|
@@ -16,7 +32,10 @@ Read `START-HERE.md` first for the layout and the project's rules.
 | Crates | exact versions | `native/Cargo.lock` (always build with `--locked`) |
 | Slint | 1.19.1 | `native/*/Cargo.toml` (`=1.19.1`) |
 | Linux build image | Ubuntu 22.04 (glibc 2.35 minimum) | `build/Dockerfile` |
-| Docker | 29.9 | |
+| Docker | 29.10 | |
+| LLVM, LLD (Windows cross-build) | Homebrew `llvm`/`lld` 22 | `tools/cargo-windows.sh` |
+| cargo-xwin (MSVC CRT and Windows SDK download) | 0.23 | |
+| NSIS (`makensis`) | 3.13 | |
 | macOS (build machine) | 27.3, Apple silicon | |
 | Xcode | 27.2 (for `actool`, the macOS 26 app icon) | |
 | JDK | Temurin 21.0.13 | |
@@ -32,11 +51,12 @@ Read `START-HERE.md` first for the layout and the project's rules.
 Built inside the Docker image so the binary runs on Ubuntu 22.04 and newer.
 
 ```sh
-docker build -t featherclip-build build/
+docker build -t featherclip-build build/                                   # arm64 (native)
+docker build --platform linux/amd64 -t featherclip-build-amd64 build/      # amd64 (emulated)
 ./build/check-linux.sh "cargo clippy --locked -p featherclip -p featherclip-desktop -p featherclip-core --all-targets -- -D warnings"
 ./build/check-linux.sh "cargo test --locked -p featherclip-core -p featherclip-desktop -p featherclip"
 touch native/desktop/build.rs        # refreshes the changelog shown in the app
-./build/release.sh arm64             # or amd64 (emulated on Apple silicon, slow)
+./build/release.sh arm64             # or amd64 (emulated on Apple silicon, slow; uses featherclip-build-amd64)
 ```
 
 The package lands in `native/dist/featherclip_<version>_<arch>.deb`. `release.sh` sets
@@ -65,19 +85,21 @@ Development aids: `FEATHERCLIP_DATA_DIR=<folder>` (separate data), `FEATHERCLIP_
 `build/step2/windows.swift`, `build/step3/*.swift` and `build/step6/mouse.swift` are the
 small tools used to test windows, keys, holds and drags (`swiftc -O x.swift -o x`).
 
-## Windows (installer and zip, Arm64, Windows 11)
+## Windows (installer and zip, Arm64 or x64, Windows 11)
 
 Cross-compiled on a Mac (Apple silicon); nothing is built on the Windows PC.
 
 ```sh
 brew install llvm lld makensis
 cargo install cargo-xwin --locked        # downloads the MSVC CRT and Windows SDK on first use
-rustup target add aarch64-pc-windows-msvc
-./tools/build-windows.sh
+rustup target add aarch64-pc-windows-msvc x86_64-pc-windows-msvc
+./tools/build-windows.sh                 # Arm64 (Snapdragon)
+./tools/build-windows.sh x64             # Intel/AMD
 ```
 
-This writes `native/dist/FeatherClip-<version>-windows-arm64-setup.exe` (per-user installer, no
-admin rights) and `native/dist/FeatherClip-<version>-windows-arm64.zip` (portable). For checks,
+This writes `native/dist/FeatherClip-<version>-windows-<arch>-setup.exe` (per-user installer, no
+admin rights) and `native/dist/FeatherClip-<version>-windows-<arch>.zip` (portable).
+`FEATHERCLIP_WINDOWS_ARCH=x64` makes `tools/cargo-windows.sh` target x64 for any cargo command. For checks,
 `tools/cargo-windows.sh` runs any cargo command for the Windows target, for example
 `tools/cargo-windows.sh clippy --locked -p featherclip-windows --all-targets -- -D warnings`
 (run from `native/`). It sets clang-cl, lld-link, llvm-lib and llvm-rc, links the C runtime
@@ -118,6 +140,7 @@ with the same image.
 
 ## Checked
 
-A fresh clone of this repository built both packages with the steps above. Its Linux
-package was byte for byte the released one: `featherclip_0.7.2_arm64.deb`, SHA-256
-`1cefabf9b4a780cf961a6001aad8ff132443a37aaecfa89ef1e27feacc9bd6f4`.
+A fresh clone built the Linux package byte for byte identical to the released 0.7.2 one
+(`featherclip_0.7.2_arm64.deb`, SHA-256
+`1cefabf9b4a780cf961a6001aad8ff132443a37aaecfa89ef1e27feacc9bd6f4`). Later releases are
+built with the same scripts; their SHA-256s are listed on each GitHub release.

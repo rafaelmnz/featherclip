@@ -343,16 +343,17 @@ impl Platform for Linux {
             .map(|base| base.join("featherclip/open"))
     }
 
-    fn play_chime() {
-        std::thread::spawn(|| {
-            if gnome::do_not_disturb() {
+    fn play_sound(id: &str, preview: bool) {
+        let id = featherclip_core::sound::normalize(id);
+        std::thread::spawn(move || {
+            if !preview && gnome::do_not_disturb() {
                 return;
             }
             let directory = std::env::var_os("XDG_RUNTIME_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir);
-            let path = directory.join("featherclip-chime.wav");
-            if !path.exists() && std::fs::write(&path, featherclip_core::sound::chime_wav()).is_err() {
+            let path = directory.join(featherclip_core::sound::file_name(id));
+            if !path.exists() && std::fs::write(&path, featherclip_core::sound::wav(id)).is_err() {
                 return;
             }
             for player in ["pw-play", "paplay", "aplay"] {

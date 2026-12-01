@@ -20,8 +20,8 @@ android {
         applicationId = "app.featherclip"
         minSdk = 31
         targetSdk = 37
-        versionCode = 901
-        versionName = "0.9.1"
+        versionCode = 902
+        versionName = "0.9.2"
         ndk { abiFilters += "arm64-v8a" }
     }
 

@@ -1,6 +1,6 @@
-# FeatherClip 0.7.2: guide for reviewers
+# FeatherClip: guide for reviewers
 
-This document is for someone (a person or another AI) who wants to check what changed in 0.7.0, 0.7.1 and 0.7.2 and look for security flaws. It covers what the app is, where the code lives, how to build and test it, what each change touched, the threat model, the network endpoints, and the author's own security findings, both fixed and open.
+This document is for someone (a person or another AI) who wants to check what changed in each version since 0.7.0 and look for security flaws. How the apps work is in `ARCHITECTURE.md`; build steps and tool versions are in `BUILDING.md`. It covers what the app is, where the code lives, how to build and test it, what each change touched, the threat model, the network endpoints, and the author's own security findings, both fixed and open.
 
 Older audit: `AUDIT-0.4.0.md`; its findings are fixed or listed there as owner decisions. User-facing release notes: `native/linux/CHANGELOG.md`, which is copied to `android/app/src/main/assets/CHANGELOG.md`.
 
@@ -8,13 +8,14 @@ Older audit: `AUDIT-0.4.0.md`; its findings are fixed or listed there as owner d
 
 FeatherClip keeps a searchable clipboard history (text, links, HTML, images, files) and syncs it between the owner's own devices. There is no account and no FeatherClip server.
 
-- **Linux desktop:** Rust and Slint, packaged as a `.deb`, with a GNOME Shell extension for the top bar and paste.
+- **Linux desktop:** Rust and Slint, packaged as a `.deb` (arm64, amd64), with a GNOME Shell extension for the top bar, paste and the history slide.
+- **macOS and Windows:** the same Slint UI and desktop code (`native/desktop`) over an AppKit or Win32 layer. `.dmg`; NSIS installer and zip (Arm64, x64).
 - **Android:** Kotlin and Jetpack Compose UI over the same Rust core, through JNI. Target device: Galaxy Z Fold 7.
 - **Sync:**
   - The Noise IK channel runs over TCP (port 24940 by default).
   - Paired devices exchange addresses and follow each other with an encrypted UDP beacon.
   - When no direct path works, the same Noise channel is carried over iroh (QUIC). iroh tries hole punching first and falls back to n0's public relays.
-- **OCR:** Tesseract on Linux and ML Kit on Android. The language files are pinned by SHA-256.
+- **OCR:** Tesseract on Linux, Vision on macOS, Windows OCR, ML Kit on Android. The language files are pinned by SHA-256.
 
 ## 2. Code map
 
@@ -66,22 +67,20 @@ CARGO_TARGET_DIR=../build/mac-target cargo test -p featherclip-core --lib relay 
 cd tools/icons && npm ci && node render-icons.js   # needs Playwright's Chromium
 ```
 
-State at hand-off (2026-11-26):
-
-- Clippy is clean with `-D warnings --all-targets`.
-- Tests: core 27 passed (2 ignored: internet only), Linux 14 passed.
-- The Android release build succeeded; shares checked on the API 36 emulator.
-- 0.7.2 is installed and running on the owner's laptop.
-- The 0.7.2 release files (not in this bundle):
-
-| File | SHA-256 |
-|---|---|
-| `featherclip_0.7.2_arm64.deb` | `2e64b9f3941026f45b38e8c02c07c4d591c2303340638bc439fd893a503d892d` |
-| `FeatherClip-0.7.2-android-arm64.apk` | `5199bd75a0b6c8837d548cc14581e820fc1303fdf75b035ad2203595efa7aadf` |
-
-There is no git history in this bundle (the changes are not committed, by the owner's choice). Section 4 lists every changed file.
+Every platform's build steps and the exact tool versions: `BUILDING.md`. Release files and their SHA-256s are on each GitHub release.
 
 ## 4. Changes
+
+### 0.9.2: notification sound picker, smooth Linux slide
+
+| Change | Where | Verified |
+|---|---|---|
+| Settings › Notification sound: seven sounds generated in code (Low duet default, Pop, Wood tap, Bubble, Felt bell, Whisper tick, Classic chime). Tapping a row picks it and plays it. Stored as a preference, normalized to the default when unknown. `Platform::play_chime()` became `play_sound(id, preview)`. New `Screen.sounds`, `RowAction.radio` and `RadioDot` in the shared UI | `core/src/sound.rs`, `desktop/src/{app,lib,screens,snapshot}.rs`, `featherclip.slint`, `{linux,macos,windows}/src/main.rs`, `{macos,windows}/src/files.rs`, Android `engine.rs`, `Sound.kt`, `Screens.kt` | Sound tests in `sound.rs`; snapshots of the new screen; played on each platform |
+| Linux history slide at the display's refresh rate: the app moved its X11 window every 16 ms through Xwayland, which judders on a 120 Hz panel. Now the window goes straight to its final place and the GNOME Shell extension (version 12, new `SlideDock(open, duration)`) eases the window actor's `translation_y` with the same 190 ms cubic easing, clipped at the screen edge. Turning around mid-slide continues from where it is. Without the new extension (older version, or before re-login) the old window move is used | `linux/gnome-extension/extension.js`, `linux/src/gnome.rs` (`slide_dock`), `linux/src/desktop.rs` (`shell_slide`) | Owner tested on the Book4 Edge (120 Hz) after re-login; clippy and Linux tests |
+| Linux self-restart (pointer size) exec'd `/proc/self/exe`, so the process showed as `exe`. It now execs the installed path | `linux/src/cursor.rs` (`restart_binary`) | Laptop: `ps` shows `featherclip` |
+| Linux pointer watcher compares once right after subscribing, and runs even when nothing was chosen at start-up | `linux/src/cursor.rs` (`watch`) | See 0.9.1 |
+| Build scripts: `tools/build-windows.sh x64`, `build/release.sh amd64` with its own `featherclip-build-amd64` image, `package-deb.sh` finds the amd64 binary under its target folder | `tools/`, `build/run.sh`, `linux/package-deb.sh` | x64 packages built |
+| Documentation for a rebuild from scratch: new `ARCHITECTURE.md`; `DESIGN.md` rewritten value by value from the Slint file, `screens.rs` and the Compose UI; `START-HERE.md`, `BUILDING.md`, `PROMPT.md` updated. UI preview renders at the real default size (720×720) with current sample settings, plus Notification sound and Change log; `docs/design/screens` regenerated | `*.md`, `tools/ui-preview/src/main.rs`, `docs/design/screens/` | Every DESIGN.md value checked against the code; renders inspected |
 
 ### 0.9.1: fixes from the 0.9.0 audit review
 
@@ -115,7 +114,7 @@ Privacy, sync and battery fixes from an audit of 0.9.0. The sync protocol and wi
 
 Left for the owner (from the review): Windows does not keep password-manager copies as private text (Linux and macOS do); 0.8.x peers drop the private flag when Sync private text is on (update every device first); the keyboard-hook interval, pairing discovery, shadow animation, dock frame interval, Android downsampling and `animateItem` stay as they are. Measure first: debounced/off-thread history queries, Tesseract reuse, a desktop thumbnail LRU.
 
-### Unreleased: Windows on Arm64 port
+### 0.9.0: Windows on Arm64 port
 
 Same approach as the macOS port: the Windows binary compiles the shared `featherclip.slint` and `featherclip-desktop`; only the OS layer is new (`native/windows`, crate `featherclip-windows`, binary `FeatherClip.exe`). Cross-compiled on the Mac (`tools/cargo-windows.sh`, `tools/build-windows.sh`).
 

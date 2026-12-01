@@ -30,11 +30,12 @@ pub fn choose_path(folder: bool) -> history::Result<Vec<PathBuf>> {
     Ok(chosen)
 }
 
-/// Plays the chime with `afplay` (macOS offers apps no Do Not Disturb status to check).
-pub fn play_chime() {
-    std::thread::spawn(|| {
-        let path = std::env::temp_dir().join("featherclip-chime.wav");
-        if !path.exists() && std::fs::write(&path, featherclip_core::sound::chime_wav()).is_err() {
+/// Plays a sync sound with `afplay` (macOS offers apps no Do Not Disturb status to check).
+pub fn play_sound(id: &str) {
+    let id = featherclip_core::sound::normalize(id);
+    std::thread::spawn(move || {
+        let path = std::env::temp_dir().join(featherclip_core::sound::file_name(id));
+        if !path.exists() && std::fs::write(&path, featherclip_core::sound::wav(id)).is_err() {
             return;
         }
         let _ = std::process::Command::new("/usr/bin/afplay").arg(&path).status();

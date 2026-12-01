@@ -95,12 +95,18 @@ fn settings_groups() -> ModelRc<SettingGroup> {
     sound.checked = true;
     let mut internet = row("Sync over the internet", "Through public relays when devices are on different networks; clips stay end-to-end encrypted", "link", BLUE, RowAction::Toggle);
     internet.checked = true;
+    let mut picker = row("Notification sound", "Pick a sound and hear it", "notifications", GREEN, RowAction::Open);
+    picker.trailing = "Low duet".into();
     let mut port = row("Port", "Used for encrypted sync", "devices", PURPLE, RowAction::Open);
     port.trailing = "24940".into();
     ModelRc::new(VecModel::from(vec![
         group("General", vec![
             row("Appearance", "Theme and search window", "palette", PURPLE, RowAction::Open),
-            row("Shortcuts", "Show or hide the search window", "keyboard", BLUE, RowAction::Open),
+            {
+                let mut shortcuts = row("Shortcuts", "Show or hide the search window", "keyboard", BLUE, RowAction::Open);
+                shortcuts.trailing = "Super+V".into();
+                shortcuts
+            },
             startup,
         ]),
         group("Clipboard", vec![
@@ -115,7 +121,7 @@ fn settings_groups() -> ModelRc<SettingGroup> {
                 keep
             },
         ]),
-        group("Sync", vec![sound, internet, port]),
+        group("Sync", vec![sound, picker, internet, port]),
     ]))
 }
 
@@ -126,8 +132,29 @@ fn appearance_groups() -> ModelRc<SettingGroup> {
     let mut height = row("Window height", "", "search", BLUE, RowAction::Slider);
     height.number = 354; height.minimum = 290; height.maximum = 460; height.unit = " px".into();
     let mut scroll = row("Scroll sensitivity", "", "up", BLUE, RowAction::Slider);
-    scroll.number = 115; scroll.minimum = 50; scroll.maximum = 200; scroll.step = 5; scroll.unit = " %".into();
-    ModelRc::new(VecModel::from(vec![group("", vec![theme]), group("Search window", vec![height, scroll])]))
+    scroll.number = 115; scroll.minimum = 60; scroll.maximum = 180; scroll.step = 5; scroll.unit = "%".into();
+    let mut recents = row("Show most recent emoji and symbols", "A row of the characters you picked last, first in Emoji and Symbols", "emoji", BLUE, RowAction::Toggle);
+    recents.checked = true;
+    ModelRc::new(VecModel::from(vec![group("", vec![theme]), group("Search window", vec![height, scroll, recents])]))
+}
+
+/// Settings › Notification sound (same rows as native/desktop/src/screens.rs, from core/src/sound.rs).
+fn sounds_groups() -> ModelRc<SettingGroup> {
+    let sounds = [
+        ("Low duet", "Two low notes, rising"),
+        ("Pop", "One low, round note"),
+        ("Wood tap", "A short marimba-like knock"),
+        ("Bubble", "A quick upward glide"),
+        ("Felt bell", "One muted bell note"),
+        ("Whisper tick", "A tiny soft click"),
+        ("Classic chime", "The original two bright notes"),
+    ];
+    let rows = sounds.iter().enumerate().map(|(index, (name, description))| {
+        let mut sound = row(name, description, "", BLUE, RowAction::Radio);
+        sound.checked = index == 0;
+        sound
+    }).collect();
+    ModelRc::new(VecModel::from(vec![group("Tap a sound to hear it", rows)]))
 }
 
 fn history_rows() -> ModelRc<HistoryRow> {
@@ -176,14 +203,15 @@ fn main_window(dark: bool, screen: Screen, name: &str, heading: &str) {
     ])));
     ui.set_devices_available(true);
     ui.set_devices_open(matches!(screen, Screen::Devices | Screen::Device | Screen::AddDevice | Screen::Pairing));
-    ui.set_settings_open(matches!(screen, Screen::Settings | Screen::Appearance | Screen::Storage));
-    ui.set_can_go_back(matches!(screen, Screen::Appearance | Screen::Storage));
+    ui.set_settings_open(matches!(screen, Screen::Settings | Screen::Appearance | Screen::Storage | Screen::Sounds));
+    ui.set_can_go_back(matches!(screen, Screen::Appearance | Screen::Storage | Screen::Sounds));
     ui.set_pairing_qr(qr_like());
     ui.set_shown_code(ModelRc::new(VecModel::from("7KQ2M9XD".chars().map(|c| SharedString::from(c.to_string())).collect::<Vec<_>>())));
     ui.set_code_seconds(24);
     match screen {
         Screen::Settings => ui.set_groups(settings_groups()),
         Screen::Appearance => ui.set_groups(appearance_groups()),
+        Screen::Sounds => ui.set_groups(sounds_groups()),
         _ => {}
     }
     ui.set_storage_stats(ModelRc::new(VecModel::from(vec![
@@ -195,13 +223,13 @@ fn main_window(dark: bool, screen: Screen, name: &str, heading: &str) {
     ui.set_ocr_languages(ModelRc::new(VecModel::from(vec![lang("por", "Portuguese", true), lang("spa", "Spanish", false)])));
     ui.set_active_ocr_languages(ModelRc::new(VecModel::from(vec![lang("eng", "English", true)])));
     ui.set_releases(ModelRc::new(VecModel::from(vec![ChangelogRelease {
-        version: "0.9.0".into(),
-        changes: ModelRc::new(VecModel::from(vec![SharedString::from("Security and reliability fixes."), "Shares are added straight away.".into()])),
+        version: "0.9.2".into(),
+        changes: ModelRc::new(VecModel::from(vec![SharedString::from("Notification sound picker with seven sounds."), "Smoother slide on Linux.".into()])),
     }])));
     // SIZE=WIDTHxHEIGHT renders at another window size (for example the minimum one).
     let (width, height) = std::env::var("SIZE").ok()
         .and_then(|size| { let (w, h) = size.split_once('x')?; Some((w.parse().ok()?, h.parse().ok()?)) })
-        .unwrap_or((660, 700));
+        .unwrap_or((720, 720));
     render(ui.window(), name, width, height);
 }
 
@@ -241,9 +269,11 @@ fn main() {
         main_window(dark, Screen::AddDevice, &format!("join-{tag}"), "Devices");
         main_window(dark, Screen::Settings, &format!("settings-{tag}"), "Settings");
         main_window(dark, Screen::Appearance, &format!("appearance-{tag}"), "Appearance");
+        main_window(dark, Screen::Sounds, &format!("sounds-{tag}"), "Notification sound");
         main_window(dark, Screen::Storage, &format!("storage-{tag}"), "Storage");
         main_window(dark, Screen::Ocr, &format!("ocr-{tag}"), "OCR");
         main_window(dark, Screen::About, &format!("about-{tag}"), "About");
+        main_window(dark, Screen::Changelog, &format!("changelog-{tag}"), "Change log");
         dock(dark, &format!("history-{tag}"), false);
     }
     dock(false, "history-add-menu-light", true);

@@ -4,10 +4,10 @@ export { Emoji, CharacterGroup }
 
 export enum Screen {
     devices, device, add-device, pairing, settings, appearance, storage, files,
-    ocr, storage-directory, sync-port,
+    ocr, storage-directory, sync-port, sounds,
     shortcuts, about, security, libraries, changelog,
 }
-export enum RowAction { none, open, toggle, command, number, slider, choice }
+export enum RowAction { none, open, toggle, command, number, slider, choice, radio }
 export struct SettingRow {
     label: string,
     description: string,
@@ -294,6 +294,21 @@ component DialogField inherits Rectangle {
     }
 }
 
+// One choice of a list (Settings › Notification sound): a ring, filled when chosen.
+component RadioDot inherits Rectangle {
+    in property <bool> checked;
+    width: 22px; height: 22px; border-radius: 11px;
+    border-width: 2px;
+    border-color: checked ? Palette.primary : Palette.outline;
+    animate border-color { duration: 180ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+    Rectangle {
+        width: root.checked ? 10px : 0px; height: self.width; border-radius: self.width / 2;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        background: Palette.primary;
+        animate width { duration: 200ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+    }
+}
+
 component ChoiceBar inherits Rectangle {
     in property <[string]> options;
     in property <int> current;
@@ -337,13 +352,13 @@ component SettingsCard inherits Rectangle {
             // The scrolled pages lay out at their minimum height: let a row's minimum follow
             // its wrapped description, so long ones (Security, Libraries) make the row taller.
             min-height: max(row-content.preferred-height, row.action == RowAction.choice && row.choices.length > 3 ? 124px
-                : row.description == "" ? 60px : 72px);
-            background: row-tap.has-hover && (row.action == RowAction.open || row.action == RowAction.toggle || row.action == RowAction.command)
+                : row.action == RowAction.radio ? 56px : row.description == "" ? 60px : 72px);
+            background: row-tap.has-hover && (row.action == RowAction.open || row.action == RowAction.toggle || row.action == RowAction.command || row.action == RowAction.radio)
                 ? Palette.state-hover : transparent;
             animate background { duration: 140ms; easing: ease-out; }
             accessible-role: button;
             accessible-label: row.label;
-            accessible-checkable: row.action == RowAction.toggle;
+            accessible-checkable: row.action == RowAction.toggle || row.action == RowAction.radio;
             accessible-checked: row.checked;
             accessible-action-default => { root.activated(row); }
             row-content := VerticalLayout {
@@ -370,6 +385,7 @@ component SettingsCard inherits Rectangle {
                         }
                     }
                     if row.action == RowAction.toggle : SwitchDot { checked: row.checked; }
+                    if row.action == RowAction.radio : RadioDot { checked: row.checked; }
                     if row.trailing != "" : Text { text: row.trailing; color: Palette.muted; font-size: 13px; horizontal-alignment: right; }
                     if row.action == RowAction.number : HorizontalLayout {
                         spacing: 4px; cross-axis-alignment: center;
@@ -408,7 +424,7 @@ component SettingsCard inherits Rectangle {
                 background: Palette.outline-subtle;
             }
             row-tap := TouchArea {
-                enabled: row.action == RowAction.open || row.action == RowAction.toggle || row.action == RowAction.command;
+                enabled: row.action == RowAction.open || row.action == RowAction.toggle || row.action == RowAction.command || row.action == RowAction.radio;
                 mouse-cursor: self.enabled ? pointer : default;
                 clicked => { root.activated(row); }
             }

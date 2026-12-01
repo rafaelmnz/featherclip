@@ -77,13 +77,15 @@ fn quiet() -> bool {
     })
 }
 
-/// Plays the chime on a thread of its own, unless Windows is in Do not disturb.
-pub fn play_chime() {
-    if quiet() {
+/// Plays a sync sound on a thread of its own. Unless `preview`, not while Windows is in Do
+/// not disturb.
+pub fn play_sound(id: &str, preview: bool) {
+    if !preview && quiet() {
         return;
     }
-    std::thread::spawn(|| {
-        let sound = featherclip_core::sound::chime_wav();
+    let id = featherclip_core::sound::normalize(id);
+    std::thread::spawn(move || {
+        let sound = featherclip_core::sound::wav(id);
         unsafe {
             let _ = PlaySoundW(PCWSTR(sound.as_ptr().cast()), None, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
         }

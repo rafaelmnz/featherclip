@@ -23,6 +23,7 @@ pub fn title(screen: Screen) -> &'static str {
         Screen::Settings => "Settings",
         Screen::Appearance => "Appearance",
         Screen::SyncPort => "Sync port",
+        Screen::Sounds => "Notification sound",
         Screen::Storage => "Storage",
         Screen::Files => "Files",
         Screen::Ocr => "OCR",
@@ -42,7 +43,8 @@ pub fn parent(screen: Screen) -> Option<Screen> {
         | Screen::Storage
         | Screen::Files
         | Screen::Shortcuts
-        | Screen::SyncPort => Some(Screen::Settings),
+        | Screen::SyncPort
+        | Screen::Sounds => Some(Screen::Settings),
         Screen::StorageDirectory => Some(Screen::Storage),
         Screen::Security | Screen::Libraries => Some(Screen::About),
         _ => None,
@@ -146,6 +148,10 @@ pub fn groups(screen: Screen, store: &Store, platform: &PlatformRows) -> ModelRc
                         SettingRow {
                             description: "Not while Do Not Disturb is on".into(),
                             ..toggle(store, "Sound when a clip arrives", "sync-sound", "notifications", GREEN, true)
+                        },
+                        SettingRow {
+                            trailing: sound_name(store).into(),
+                            ..open("Notification sound", "Pick a sound and hear it", "notifications", GREEN, Screen::Sounds)
                         },
                         SettingRow {
                             description: "Through public relays when devices are on different networks; clips stay end-to-end encrypted".into(),
@@ -463,6 +469,18 @@ pub fn groups(screen: Screen, store: &Store, platform: &PlatformRows) -> ModelRc
                 )
             })
             .collect(),
+        Screen::Sounds => {
+            let current = selected_sound(store);
+            vec![group(
+                "Tap a sound to hear it",
+                featherclip_core::sound::SOUNDS.iter().map(|(id, name, description)| SettingRow {
+                    action: RowAction::Radio,
+                    key: format!("{SOUND_KEY_PREFIX}{id}").into(),
+                    checked: *id == current,
+                    ..info(name, description, "", BLUE)
+                }).collect::<Vec<_>>(),
+            )]
+        }
         _ => Vec::new(),
     };
     model(groups)
@@ -548,6 +566,19 @@ pub fn theme_mode(store: &Store) -> i64 {
     } else {
         store.number("theme-mode", 1, 0, 2)
     }
+}
+
+/// Settings › Notification sound: rows are keyed with this prefix and the sound's id.
+pub const SOUND_KEY_PREFIX: &str = "sound:";
+
+/// The sound picked in Settings, or the default.
+pub fn selected_sound(store: &Store) -> &'static str {
+    featherclip_core::sound::normalize(&store.value(featherclip_core::sound::PREFERENCE).unwrap_or_default())
+}
+
+fn sound_name(store: &Store) -> &'static str {
+    let current = selected_sound(store);
+    featherclip_core::sound::SOUNDS.iter().find(|sound| sound.0 == current).map_or("", |sound| sound.1)
 }
 
 pub const FONT_FAMILY: &str = "Liberation Sans";

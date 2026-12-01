@@ -399,8 +399,8 @@ impl Platform for MacOs {
             .map(|home| home.join("Library/Caches/FeatherClip/open"))
     }
 
-    fn play_chime() {
-        files::play_chime();
+    fn play_sound(id: &str, _preview: bool) {
+        files::play_sound(id);
     }
 
     fn ocr_available(language: &OcrLanguage) -> bool {
