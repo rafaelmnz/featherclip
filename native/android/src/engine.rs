@@ -665,8 +665,16 @@ fn dispatch(request: &Value) -> Result<Value> {
     })
 }
 
+/// Cache key of a link preview: the clip id and its content, so an edited link (which keeps
+/// its id) gets a new preview.
+fn preview_key(request: &Value) -> Result<String> {
+    let uid = text(request, "uid")?;
+    let fingerprint = request.get("fingerprint").and_then(Value::as_str).unwrap_or_default();
+    Ok(format!("{uid}:{fingerprint}"))
+}
+
 fn link_preview_for(request: &Value) -> Result<Value> {
-    let uid = text(request, "uid")?.to_owned();
+    let uid = preview_key(request)?;
     let url = with_engine(|engine| {
         if let Some(p) = engine.previews.iter().find(|p| p.uid == uid) {
             return Ok(Err(json!({"title": p.title, "description": p.description, "image": p.image.is_some()})));
@@ -731,7 +739,7 @@ pub fn bytes(request: &str) -> Vec<u8> {
                 text(&request, "fingerprint")?,
             ),
             "linkImage" => {
-                let uid = text(&request, "uid")?;
+                let uid = preview_key(&request)?;
                 Ok(engine.previews.iter().find(|p| p.uid == uid).and_then(|p| p.image.clone()))
             }
             "ocrImage" => {
@@ -751,14 +759,19 @@ pub fn put(request: &str, data: Vec<u8>) -> String {
     let result: Result<Value> = (|| {
         let request: Value = serde_json::from_str(request)?;
         let op = text(&request, "op")?;
+        if !matches!(op, "captureImage" | "addImage") {
+            return Err("Unknown binary request".into());
+        }
+        let limit = with_engine(|engine| Ok(engine.store.number("image-clip-limit", 48, 1, 48) as usize * 1_048_576))?;
+        if data.len() > limit {
+            return Ok(json!({"added": false}));
+        }
+        // Decoding and encoding happen outside the engine lock, so the history and sync
+        // calls do not wait for a large image.
+        let png = to_png(&data)?;
         with_engine(|engine| {
-            let limit = engine.store.number("image-clip-limit", 48, 1, 48) as usize * 1_048_576;
-            if data.len() > limit {
-                return Ok(json!({"added": false}));
-            }
             match op {
                 "captureImage" | "addImage" => {
-                    let png = to_png(&data)?;
                     // Picked photos keep their file name; clipboard images and screenshots are
                     // named after the moment they were taken.
                     let name = request

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs cargo for Windows on Arm (aarch64-pc-windows-msvc) from macOS, for example
 #   tools/cargo-windows.sh build --locked --release -p featherclip-windows
+# FEATHERCLIP_WINDOWS_ARCH=x64 builds for Intel/AMD Windows (x86_64-pc-windows-msvc) instead.
 #
 # Needs: Homebrew llvm and lld (clang-cl, clang, lld-link, llvm-lib, llvm-rc),
 # `rustup target add aarch64-pc-windows-msvc`, and the MSVC CRT and Windows SDK that
@@ -12,7 +13,14 @@
 # `/imsvc` as a file name. `-Xclang -internal-isystem` is understood by both drivers and keeps
 # clang's own arm_neon.h ahead of the MSVC one (blake3's NEON code needs clang's).
 set -eu
-target=aarch64-pc-windows-msvc
+case "${FEATHERCLIP_WINDOWS_ARCH:-arm64}" in
+    arm64) target=aarch64-pc-windows-msvc; libarch=aarch64 ;;
+    x64) target=x86_64-pc-windows-msvc; libarch=x86_64 ;;
+    *) echo "FEATHERCLIP_WINDOWS_ARCH must be arm64 or x64" >&2; exit 2 ;;
+esac
+# Cargo's per-target variables: CC_aarch64_pc_windows_msvc, CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_….
+var=$(echo "$target" | tr '-' '_')
+upper=$(echo "$var" | tr '[:lower:]' '[:upper:]')
 for llvm in /opt/homebrew/opt/llvm /opt/homebrew/opt/llvm@22 /usr/local/opt/llvm; do
     if [ -x "$llvm/bin/clang-cl" ]; then PATH="$llvm/bin:$PATH"; break; fi
 done
@@ -30,19 +38,19 @@ flags="--target=$target -Wno-unused-command-line-argument"
 for folder in crt/include sdk/include/ucrt sdk/include/um sdk/include/shared sdk/include/winrt; do
     flags="$flags -Xclang -internal-isystem -Xclang $xwin/$folder"
 done
-libs="-Lnative=$xwin/crt/lib/aarch64 -Lnative=$xwin/sdk/lib/um/aarch64 -Lnative=$xwin/sdk/lib/ucrt/aarch64"
+libs="-Lnative=$xwin/crt/lib/$libarch -Lnative=$xwin/sdk/lib/um/$libarch -Lnative=$xwin/sdk/lib/ucrt/$libarch"
 
-export CC_aarch64_pc_windows_msvc=clang-cl
-export CXX_aarch64_pc_windows_msvc=clang-cl
-export AR_aarch64_pc_windows_msvc=llvm-lib
-export CFLAGS_aarch64_pc_windows_msvc="$flags"
-export CXXFLAGS_aarch64_pc_windows_msvc="$flags"
-export CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=lld-link
+export "CC_$var=clang-cl"
+export "CXX_$var=clang-cl"
+export "AR_$var=llvm-lib"
+export "CFLAGS_$var=$flags"
+export "CXXFLAGS_$var=$flags"
+export "CARGO_TARGET_${upper}_LINKER=lld-link"
 # The C runtime is linked in (crt-static), so no Visual C++ redistributable is needed; its
 # libraries reference PDBs that are not shipped (warning LNK4099, harmless).
-export CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS="$libs -C target-feature=+crt-static -C link-arg=/ignore:4099 ${FEATHERCLIP_WINDOWS_RUSTFLAGS:-}"
+export "CARGO_TARGET_${upper}_RUSTFLAGS=$libs -C target-feature=+crt-static -C link-arg=/ignore:4099 ${FEATHERCLIP_WINDOWS_RUSTFLAGS:-}"
 # Resource compiler for the icon and manifest (embed-resource).
-export RC_aarch64_pc_windows_msvc=llvm-rc
+export "RC_$var=llvm-rc"
 export RC=llvm-rc
 # --target goes right after the subcommand, ahead of any "--" (clippy -- -D warnings).
 subcommand=$1

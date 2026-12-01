@@ -116,17 +116,19 @@ fn node(connection: &Connection) -> Result<Vec<u8>> {
 /// Private clips that may not sync stay out of the change log.
 pub(crate) fn keep_local_private(connection: &Connection, uid: &[u8]) -> Result<()> {
     connection
-        .prepare_cached("DELETE FROM changes WHERE uid=?1 AND uid IN (SELECT uid FROM private_clips WHERE local=1)")?
+        .prepare_cached("DELETE FROM changes WHERE uid=?1 AND uid IN (SELECT uid FROM private_clips WHERE local<>0)")?
         .execute([uid])?;
     Ok(())
 }
 
 /// A received clip that the sending device marked private stays private here, and is
 /// not passed on (the sending device syncs it with its other devices itself).
+/// `local=2` marks it as received: unlike private text that never left this device
+/// (`local=1`), its deletion still syncs, since peers already hold the text.
 fn received_private(connection: &Connection, uid: &[u8], header: &Header) -> Result<()> {
     if let Some(expires_at) = header.private {
         connection.execute(
-            "INSERT OR REPLACE INTO private_clips(uid,expires_at,local) VALUES (?1,?2,1)",
+            "INSERT OR REPLACE INTO private_clips(uid,expires_at,local) VALUES (?1,?2,2)",
             params![uid, expires_at.max(0)],
         )?;
         connection.execute("UPDATE history SET search_text='' WHERE uid=?1", [uid])?;
@@ -146,6 +148,8 @@ pub(crate) fn log_change(connection: &Connection, uid: &[u8], origin: Option<&st
 }
 
 /// Deletes a clip everywhere: records a tombstone that is sent to all peers.
+/// Private text that never left this device gets a local tombstone instead: its
+/// fingerprint (an unkeyed hash of the text) must not reach other devices.
 /// Returns saved files that should be removed from disk once committed.
 pub(crate) fn delete_clip(
     connection: &Connection,
@@ -163,13 +167,19 @@ pub(crate) fn delete_clip(
     let Some((kind, fingerprint, path, ready)) = row else {
         return Ok(Vec::new());
     };
+    // Read before the DELETE: the private_gone trigger removes the row.
+    let local_only: bool = connection
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM private_clips WHERE uid=?1 AND local=1)")?
+        .query_row([uid], |row| row.get(0))?;
     connection.execute(
         "INSERT OR REPLACE INTO tombstones(uid,hlc,local,kind,fingerprint,deleted_at)
-         VALUES (?1,?2,0,?3,?4,unixepoch())",
-        params![uid, clock, kind, fingerprint],
+         VALUES (?1,?2,?3,?4,?5,unixepoch())",
+        params![uid, clock, local_only, kind, fingerprint],
     )?;
     connection.execute("DELETE FROM history WHERE uid=?1", [uid])?;
-    log_change(connection, uid, origin)?;
+    if !local_only {
+        log_change(connection, uid, origin)?;
+    }
     let mut files = Vec::new();
     if kind == "file" {
         if let (Some(path), true) = (path, ready) {
@@ -596,13 +606,13 @@ fn received_clip(kind: Kind, header: &Header, payload: Payload) -> Result<Clip> 
     Ok(clip)
 }
 
-/// Builds the state to send for a change-log entry. `None`: nothing to send
-/// (the clip is gone locally, or its file has not arrived yet).
-fn outgoing(connection: &Connection, uid: &[u8]) -> Result<Option<(Header, Option<Payload>)>> {
+/// Builds the header to send for a change-log entry. `None`: nothing to send
+/// (the clip is gone locally, or its file has not arrived yet). The contents are
+/// read only when the peer asks for them ([`payload`]).
+fn outgoing(connection: &Connection, uid: &[u8]) -> Result<Option<Header>> {
     let row = connection
         .prepare_cached(
             "SELECT kind,fingerprint,hlc,pin_hlc,favorite,saved_at,copied,file_size,file_ready,
-                    body,search_text,image,
                     (SELECT expires_at FROM private_clips p WHERE p.uid=history.uid),
                     coalesce((SELECT local FROM private_clips p WHERE p.uid=history.uid),0)
              FROM history WHERE uid=?1",
@@ -618,18 +628,13 @@ fn outgoing(connection: &Connection, uid: &[u8]) -> Result<Option<(Header, Optio
                 row.get::<_, bool>(6)?,
                 row.get::<_, Option<i64>>(7)?,
                 row.get::<_, bool>(8)?,
-                Payload {
-                    body: row.get(9)?,
-                    search_text: row.get(10)?,
-                    image: row.get(11)?,
-                },
-                row.get::<_, Option<i64>>(12)?,
-                row.get::<_, bool>(13)?,
+                row.get::<_, Option<i64>>(9)?,
+                row.get::<_, bool>(10)?,
             ))
         })
         .optional()?;
     let uid: [u8; 16] = uid.try_into()?;
-    if let Some((kind, fp, hlc, pin, favorite, saved_at, copied, file_size, ready, payload, private, local)) = row {
+    if let Some((kind, fp, hlc, pin, favorite, saved_at, copied, file_size, ready, private, local)) = row {
         if (kind == "file" && !ready) || local {
             return Ok(None);
         }
@@ -646,30 +651,39 @@ fn outgoing(connection: &Connection, uid: &[u8]) -> Result<Option<(Header, Optio
             file_size: file_size.map(|size| size as u64),
             private,
         };
-        return Ok(Some((header, Some(payload))));
+        return Ok(Some(header));
     }
     let tombstone: Option<(i64, String, Vec<u8>)> = connection
         .prepare_cached("SELECT hlc,kind,fingerprint FROM tombstones WHERE uid=?1 AND local=0")?
         .query_row([&uid[..]], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .optional()?;
-    Ok(tombstone.map(|(hlc, kind, fp)| {
-        (
-            Header {
-                uid,
-                hlc,
-                pin: 0,
-                deleted: true,
-                kind,
-                fp: fp.as_slice().try_into().unwrap_or([0; 32]),
-                favorite: false,
-                saved_at: 0,
-                copied: false,
-                file_size: None,
-                private: None,
-            },
-            None,
-        )
+    Ok(tombstone.map(|(hlc, kind, fp)| Header {
+        uid,
+        hlc,
+        pin: 0,
+        deleted: true,
+        kind,
+        fp: fp.as_slice().try_into().unwrap_or([0; 32]),
+        favorite: false,
+        saved_at: 0,
+        copied: false,
+        file_size: None,
+        private: None,
     }))
+}
+
+/// The contents of a clip a peer asked for. If it changed since its header was sent,
+/// this is the current contents: the peer rejects the fingerprint mismatch and the
+/// edit's own change entry sends it again. If it is gone, the peer gets empty contents
+/// it drops, and the deletion follows.
+fn payload(connection: &Connection, uid: &[u8]) -> Result<Payload> {
+    Ok(connection
+        .prepare_cached("SELECT body,search_text,image FROM history WHERE uid=?1")?
+        .query_row([uid], |row| {
+            Ok(Payload { body: row.get(0)?, search_text: row.get(1)?, image: row.get(2)? })
+        })
+        .optional()?
+        .unwrap_or(Payload { body: String::new(), search_text: String::new(), image: None }))
 }
 
 pub(crate) fn has_pending(connection: &Connection, peer: &str) -> Result<bool> {
@@ -719,13 +733,16 @@ pub(crate) fn push(channel: &mut Channel, store: &Store, peer: &str) -> Result<u
         }
         for (seq, uid, origin) in batch {
             if origin.as_deref() != Some(peer)
-                && let Some((header, payload)) = outgoing(connection, &uid)?
+                && let Some(header) = outgoing(connection, &uid)?
             {
                 channel.send(&serde_json::to_vec(&header)?)?;
                 let answer = channel.receive(8)?;
                 match answer.as_slice() {
                     b"full" => {
-                        let payload = payload.ok_or("Missing clip contents")?;
+                        if header.deleted {
+                            return Err("Missing clip contents".into());
+                        }
+                        let payload = payload(connection, &uid)?;
                         channel.send(payload.body.as_bytes())?;
                         channel.keep_alive();
                         channel.send(payload.search_text.as_bytes())?;
@@ -760,12 +777,13 @@ fn expect_ok(channel: &mut Channel) -> Result<()> {
     Ok(())
 }
 
-/// Receives a peer's changes (the other side of [`push`]).
-pub(crate) fn receive(channel: &mut Channel, store: &Store, peer: &str) -> Result<Applied> {
+/// Receives a peer's changes (the other side of [`push`]). Each clip is committed on
+/// its own, so `applied` describes what was stored even when the connection breaks
+/// part way: the caller handles it (refresh, forwarding, file cleanup) either way.
+pub(crate) fn receive(channel: &mut Channel, store: &Store, peer: &str, applied: &mut Applied) -> Result<()> {
     let connection = &store.connection;
     let _remote_node = channel.receive(16)?;
     channel.send(&node(connection)?)?;
-    let mut applied = Applied::default();
     loop {
         let raw = channel.receive(MAX_HEADER)?;
         if raw.is_empty() {
@@ -809,7 +827,7 @@ pub(crate) fn receive(channel: &mut Channel, store: &Store, peer: &str) -> Resul
             None
         };
         if !plan.needs_payload() || payload.is_some() {
-            match apply(connection, &header, payload, peer, &mut applied) {
+            match apply(connection, &header, payload, peer, applied) {
                 Ok(()) => {}
                 // A database problem: drop the connection so the sender retries.
                 Err(error) if error.downcast_ref::<rusqlite::Error>().is_some() => {
@@ -822,8 +840,7 @@ pub(crate) fn receive(channel: &mut Channel, store: &Store, peer: &str) -> Resul
         channel.send(b"ok")?;
         channel.keep_alive();
     }
-    files::remove_saved(&applied.removed);
-    Ok(applied)
+    Ok(())
 }
 
 pub(crate) fn clipboard_clip(store: &Store, applied: &Applied) -> Option<Clip> {

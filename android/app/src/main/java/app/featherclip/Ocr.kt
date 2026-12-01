@@ -41,9 +41,11 @@ object Ocr {
     private fun ready(): Boolean {
         if (installed().isNotEmpty()) return true
         if (fetchedEnglish) return false
-        fetchedEnglish = true
         runCatching { Native.request("downloadOcr", "code" to "eng") }
-        return installed().isNotEmpty()
+        // Only a download that worked stops further tries; a failed one is tried again on
+        // the next wake (a new image, or the history changing).
+        fetchedEnglish = installed().isNotEmpty()
+        return fetchedEnglish
     }
 
     private fun installed(): List<String> {

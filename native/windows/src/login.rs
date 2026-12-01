@@ -15,7 +15,8 @@ const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const NAME: PCWSTR = w!("FeatherClip");
 
 fn command() -> history::Result<String> {
-    let executable = std::env::current_exe()?;
+    // The user's own copy, also when this is the administrator copy in Program Files.
+    let executable = crate::admin::user_exe()?;
     Ok(format!("\"{}\" --background", executable.display()))
 }
 

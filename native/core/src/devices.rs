@@ -461,6 +461,10 @@ const ONLINE_FOR: i64 = 6 * 60;
 const AWAY_PROBE: Duration = Duration::from_secs(5 * 60);
 /// The internet endpoint stays up this long after a device was last out of direct reach.
 const INTERNET_HOLD: Duration = Duration::from_secs(15 * 60);
+/// With no internet connection succeeding for this long, failed attempts stop keeping the
+/// endpoint up: it starts at most once per `AWAY_PROBE`, for `INTERNET_TRY_HOLD`.
+const INTERNET_FAILING: Duration = Duration::from_secs(60 * 60);
+const INTERNET_TRY_HOLD: Duration = Duration::from_secs(60);
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn now_seconds() -> i64 {
@@ -514,6 +518,9 @@ struct Hub {
     reach: Mutex<HashMap<String, Reach>>,
     internet: Mutex<Option<Arc<Relay>>>,
     internet_until: Mutex<Option<Instant>>,
+    /// Last connection over the internet that succeeded, and last start of the endpoint.
+    internet_ok: Mutex<Option<Instant>>,
+    internet_started: Mutex<Option<Instant>>,
     /// Serialises starting the internet endpoint without holding `internet` meanwhile.
     internet_starting: Mutex<()>,
     /// Addresses heard in beacons, tried on the next connection and kept only once a
@@ -536,6 +543,12 @@ impl Hub {
             self.seen.lock().unwrap().insert(id.to_owned(), now);
         }
         self.reach.lock().unwrap().insert(id.to_owned(), Reach { ok, at: now, internet });
+        if ok && internet {
+            let now = Instant::now();
+            *self.internet_ok.lock().unwrap() = Some(now);
+            let mut until = self.internet_until.lock().unwrap();
+            *until = Some(until.map_or(now + INTERNET_HOLD, |until| until.max(now + INTERNET_HOLD)));
+        }
     }
 
     fn reach(&self, id: &str) -> Option<Reach> {
@@ -608,8 +621,24 @@ impl Hub {
         if !self.options.lock().unwrap().internet {
             return None;
         }
-        *self.internet_until.lock().unwrap() = Some(Instant::now() + INTERNET_HOLD);
-        if let Some(internet) = self.internet.lock().unwrap().clone() {
+        let now = Instant::now();
+        // While internet connections keep working, every attempt renews the hold. Once
+        // none has worked for an hour (the device is off), failed retries no longer keep
+        // the endpoint up: it runs briefly, at most once per probe interval.
+        let working = self.internet_ok.lock().unwrap().is_some_and(|at| now.duration_since(at) < INTERNET_FAILING);
+        let running = self.internet.lock().unwrap().clone();
+        if working {
+            *self.internet_until.lock().unwrap() = Some(now + INTERNET_HOLD);
+        } else if running.is_none() {
+            let mut started = self.internet_started.lock().unwrap();
+            if started.is_some_and(|at| now.duration_since(at) < AWAY_PROBE) {
+                return None;
+            }
+            *started = Some(now);
+            let mut until = self.internet_until.lock().unwrap();
+            *until = Some(until.map_or(now + INTERNET_TRY_HOLD, |until| until.max(now + INTERNET_TRY_HOLD)));
+        }
+        if let Some(internet) = running {
             return Some(internet);
         }
         // Starting can wait up to 5 s for a relay: hold only `internet_starting` meanwhile, so
@@ -952,6 +981,8 @@ impl Devices {
             reach: Mutex::new(HashMap::new()),
             internet: Mutex::new(None),
             internet_until: Mutex::new(None),
+            internet_ok: Mutex::new(None),
+            internet_started: Mutex::new(None),
             internet_starting: Mutex::new(()),
             beacon_hints: Mutex::new(HashMap::new()),
             announce: name_updates.clone(),
@@ -1359,7 +1390,11 @@ fn run_beacon(socket: UdpSocket, hub: &Arc<Hub>) {
         // Sleep until the next thing to do (or a beacon arrives), not on a fixed tick.
         let wake = next_check.min(next_probe);
         let wake = if keys.is_empty() { wake } else { wake.min(next_send) };
-        let wait = wake.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(200), ADDRESS_CHECK);
+        // With no paired device there is nothing to announce or probe: sleep until a packet
+        // arrives (a joining device's search still wakes the socket straight away).
+        let longest = if peers.is_empty() { AWAY_PROBE } else { ADDRESS_CHECK };
+        let wake = if peers.is_empty() { Instant::now() + AWAY_PROBE } else { wake };
+        let wait = wake.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(200), longest);
         let _ = socket.set_read_timeout(Some(wait));
         let (length, source) = match socket.recv_from(&mut buffer) {
             Ok(received) => received,
@@ -1951,7 +1986,10 @@ fn accept(
         }
         "sync2" => {
             let store = open_store(store, hub)?;
-            let applied = sync::receive(&mut channel, store, &id)?;
+            let mut applied = sync::Applied::default();
+            let result = sync::receive(&mut channel, store, &id, &mut applied);
+            // Clips committed before an interruption still need their side effects.
+            crate::files::remove_saved(&applied.removed);
             if applied.changed {
                 notify(Event::Changed);
                 hub.kick_all(Some(&id));
@@ -1962,6 +2000,7 @@ fn accept(
             if applied.files_queued {
                 let _ = hub.files.try_send(());
             }
+            result?;
         }
         "file" => sync::serve_file(&mut channel, open_store(store, hub)?)?,
         _ => return Err("Unsupported request".into()),

@@ -21,7 +21,8 @@ case "$architecture" in
         machine=AArch64
         ;;
     amd64)
-        binary="$target_dir/release/$package"
+        binary="$target_dir/x86_64-unknown-linux-gnu/release/$package"
+        [ -f "$binary" ] || binary="$target_dir/release/$package"
         machine='Advanced Micro Devices X86-64'
         ;;
     *)

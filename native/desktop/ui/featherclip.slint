@@ -334,9 +334,10 @@ component SettingsCard inherits Rectangle {
     clip: true;
     VerticalLayout {
         for row[index] in root.rows : Rectangle {
-            // Long descriptions (Security, Libraries) wrap and make the row taller.
-            min-height: row.action == RowAction.choice && row.choices.length > 3 ? 124px
-                : row.description == "" ? 60px : 72px;
+            // The scrolled pages lay out at their minimum height: let a row's minimum follow
+            // its wrapped description, so long ones (Security, Libraries) make the row taller.
+            min-height: max(row-content.preferred-height, row.action == RowAction.choice && row.choices.length > 3 ? 124px
+                : row.description == "" ? 60px : 72px);
             background: row-tap.has-hover && (row.action == RowAction.open || row.action == RowAction.toggle || row.action == RowAction.command)
                 ? Palette.state-hover : transparent;
             animate background { duration: 140ms; easing: ease-out; }
@@ -345,7 +346,7 @@ component SettingsCard inherits Rectangle {
             accessible-checkable: row.action == RowAction.toggle;
             accessible-checked: row.checked;
             accessible-action-default => { root.activated(row); }
-            VerticalLayout {
+            row-content := VerticalLayout {
                 HorizontalLayout {
                     cross-axis-alignment: center;
                     padding-left: 18px; padding-right: 18px; padding-top: 10px; padding-bottom: 10px;
@@ -358,7 +359,15 @@ component SettingsCard inherits Rectangle {
                     VerticalLayout {
                         horizontal-stretch: 1; alignment: center; spacing: 3px;
                         Text { text: row.label; font-size: 14.5px; font-weight: 600; color: Palette.text; overflow: elide; }
-                        if row.description != "" : Text { text: row.description; font-size: 12.5px; color: Palette.muted; wrap: word-wrap; }
+                        // Slint sizes a wrapped text's height from the text's own width only: place
+                        // it at the column's width, so the row grows to fit every line at any size.
+                        if row.description != "" : Rectangle {
+                            height: description.preferred-height;
+                            description := Text {
+                                x: 0; y: 0; width: parent.width;
+                                text: row.description; font-size: 12.5px; color: Palette.muted; wrap: word-wrap;
+                            }
+                        }
                     }
                     if row.action == RowAction.toggle : SwitchDot { checked: row.checked; }
                     if row.trailing != "" : Text { text: row.trailing; color: Palette.muted; font-size: 13px; horizontal-alignment: right; }

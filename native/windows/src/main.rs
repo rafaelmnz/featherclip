@@ -106,7 +106,14 @@ mod app {
             let saved = shortcut::Shortcut::saved(store.value(SHORTCUT_PREFERENCE).as_deref());
             keyboard.set_combo(saved.and_then(|binding| binding.combo()));
             win::set_explorer_win_v(uses_win_v(store));
-            Self { dock, clipboard, keyboard, messages, tray_shown: Default::default() }
+            let windows = Self { dock, clipboard, keyboard, messages, tray_shown: Default::default() };
+            // After an update (or from 0.9.0, whose task started the per-user copy) the
+            // administrator copy in Program Files is copied again, with one approval.
+            if store.preference(ADMIN_PREFERENCE, false) && !admin::elevated() && !admin::copy_is_current() {
+                windows.status("Updating FeatherClip's administrator copy: approve it to keep working over administrator windows");
+                windows.set_admin(true);
+            }
+            windows
         }
 
         /// Sets up or removes the admin task on a thread (the approval prompt waits for the user).
@@ -114,7 +121,7 @@ mod app {
         fn set_admin(&self, on: bool) {
             let messages = self.messages.clone();
             std::thread::spawn(move || {
-                let result = if on { admin::create_task() } else { admin::delete_task() };
+                let result = if on { admin::create_task() } else { admin::delete_task(false) };
                 let message = match (&result, on) {
                     (Ok(()), true) => "Restarting FeatherClip with administrator rights".to_owned(),
                     (Ok(()), false) => "FeatherClip runs without administrator rights from its next start".to_owned(),
@@ -252,31 +259,45 @@ mod app {
             if let Some(folder) = snapshot::folder() {
                 snapshot::start(folder, main.as_weak());
             }
-            let view = main.as_weak();
-            main.window().on_winit_window_event(move |_, event| {
-                if let slint::winit_030::winit::event::WindowEvent::ThemeChanged(theme) = event
-                    && let Some(ui) = view.upgrade()
-                {
-                    ui.invoke_system_theme_changed(*theme == slint::winit_030::winit::window::Theme::Dark);
-                }
-                slint::winit_030::EventResult::Propagate
-            });
             // The title bar follows FeatherClip's own theme (Settings › Appearance), which can
-            // differ from the system's: check it a few times a second (cheap, main thread).
+            // differ from the system's. It is checked after the window's own events (showing it
+            // focuses it; a theme change comes from a click or key in it, or from the system),
+            // instead of polling.
             let view = main.as_weak();
-            let mut applied: Option<(isize, bool)> = None;
-            let timer = slint::Timer::default();
-            timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
+            let applied: std::rc::Rc<std::cell::Cell<Option<(isize, bool)>>> = Default::default();
+            let check = move || {
                 let Some(ui) = view.upgrade() else { return };
                 let Some(window) = win::hwnd(ui.window()) else { return };
                 let palette = Palette::get(&ui);
                 let dark = palette.get_dark();
-                if applied != Some((window.0 as isize, dark)) {
-                    applied = Some((window.0 as isize, dark));
+                if applied.get() != Some((window.0 as isize, dark)) {
+                    applied.set(Some((window.0 as isize, dark)));
                     win::style_frame(window, dark, palette.get_background());
                 }
+            };
+            let view = main.as_weak();
+            main.window().on_winit_window_event(move |_, event| {
+                use slint::winit_030::winit::event::WindowEvent;
+                if let WindowEvent::ThemeChanged(theme) = event
+                    && let Some(ui) = view.upgrade()
+                {
+                    ui.invoke_system_theme_changed(*theme == slint::winit_030::winit::window::Theme::Dark);
+                }
+                if matches!(
+                    event,
+                    WindowEvent::ThemeChanged(_)
+                        | WindowEvent::Focused(_)
+                        | WindowEvent::Occluded(_)
+                        | WindowEvent::Resized(_)
+                        | WindowEvent::MouseInput { .. }
+                        | WindowEvent::KeyboardInput { .. }
+                ) {
+                    check();
+                    // Again once Slint has handled the event (a click may switch the theme).
+                    slint::Timer::single_shot(Duration::ZERO, check.clone());
+                }
+                slint::winit_030::EventResult::Propagate
             });
-            std::mem::forget(timer);
             let dark = win::system_dark();
             main.invoke_system_theme_changed(dark);
         }
@@ -296,6 +317,10 @@ mod app {
                 Err(error) => self.status(error.to_string()),
             }
             Ok(())
+        }
+
+        fn clear_private_text(&self, texts: &[String]) {
+            self.clipboard.clear_if_holding(texts);
         }
 
         fn copy_quietly(&self, clip: Clip) -> Result<(), &'static str> {
@@ -550,6 +575,13 @@ mod app {
             win::set_explorer_win_v(false);
             return Ok(());
         }
+        // The uninstaller removes the administrator task and copy (one approval).
+        if args == ["--remove-admin"] {
+            if admin::copy_exists() {
+                admin::delete_task(true)?;
+            }
+            return Ok(());
+        }
         if args == ["--quit"] {
             tray::send(tray::QUIT_COMMAND);
             return Ok(());
@@ -582,7 +614,11 @@ mod app {
         let store = Store::open(&history::data_path()?)?;
         apply_defaults(&store);
         // "Work over administrator windows": start the copy with admin rights instead.
-        if store.preference(ADMIN_PREFERENCE, false) && !admin::elevated() && admin::run_task() {
+        if store.preference(ADMIN_PREFERENCE, false)
+            && !admin::elevated()
+            && admin::copy_is_current()
+            && admin::run_task()
+        {
             return Ok(());
         }
         let dock = dock::HistoryDock::new()?;

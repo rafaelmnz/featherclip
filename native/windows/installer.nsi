@@ -77,6 +77,9 @@ SectionEnd
 Section "Uninstall"
   !insertmacro CloseRunning
   ExecWait '"$INSTDIR\FeatherClip.exe" --restore-win-v'
+  ; "Work over administrator windows": the task and the copy in Program Files (asks for approval).
+  IfFileExists "$PROGRAMFILES64\FeatherClip\FeatherClip.exe" 0 +2
+    ExecWait '"$INSTDIR\FeatherClip.exe" --remove-admin'
   nsExec::Exec 'schtasks /delete /tn "FeatherClip (administrator)" /f'
   Delete "$SMPROGRAMS\FeatherClip.lnk"
   Delete "$INSTDIR\FeatherClip.exe"

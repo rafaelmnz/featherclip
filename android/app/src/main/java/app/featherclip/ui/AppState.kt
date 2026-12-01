@@ -284,6 +284,9 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
 
     fun trimMemory() = images.evictAll()
 
+    /** The thumbnail if it is already decoded (no work on the calling thread). */
+    fun cachedImage(item: ClipItem, maxWidth: Int): ImageBitmap? = images.get("${item.fingerprint}:$maxWidth")
+
     suspend fun image(item: ClipItem, maxWidth: Int): ImageBitmap? = withContext(Dispatchers.IO) {
         val key = "${item.fingerprint}:$maxWidth"
         images.get(key) ?: run {
@@ -292,9 +295,9 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
         }
     }
 
-    suspend fun linkImage(uid: String): ImageBitmap? = withContext(Dispatchers.IO) {
-        val key = "link:$uid"
-        images.get(key) ?: Native.data("linkImage", "uid" to uid)?.let { decode(it, 1200) }?.also { images.put(key, it) }
+    suspend fun linkImage(uid: String, fingerprint: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        val key = "link:$uid:$fingerprint"
+        images.get(key) ?: Native.data("linkImage", "uid" to uid, "fingerprint" to fingerprint)?.let { decode(it, 1200) }?.also { images.put(key, it) }
     }
 
     private fun decode(bytes: ByteArray, maxWidth: Int): ImageBitmap? {

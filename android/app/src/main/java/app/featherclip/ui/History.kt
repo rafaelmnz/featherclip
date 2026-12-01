@@ -199,7 +199,8 @@ fun Checker(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> U
 
 @Composable
 fun ClipImage(state: AppState, item: ClipItem, maxWidth: Int, modifier: Modifier = Modifier) {
-    val bitmap by produceState<ImageBitmap?>(null, item.fingerprint, maxWidth) { value = state.image(item, maxWidth) }
+    // Start from the cached thumbnail, so a tile scrolled back into view is never blank for a frame.
+    val bitmap by produceState(state.cachedImage(item, maxWidth), item.fingerprint, maxWidth) { value = state.image(item, maxWidth) }
     bitmap?.let { Image(it, null, modifier, contentScale = ContentScale.Fit) }
 }
 
@@ -207,11 +208,12 @@ data class LinkPreview(val title: String, val description: String, val image: Im
 
 @Composable
 fun rememberPreview(state: AppState, item: ClipItem): LinkPreview? {
-    val preview by produceState<LinkPreview?>(null, item.uid) {
+    // Keyed by content too: an edited link keeps its id but needs a new preview.
+    val preview by produceState<LinkPreview?>(null, item.uid, item.fingerprint) {
         value = withContext(Dispatchers.IO) {
             runCatching {
-                val json = Native.obj("linkPreview", "id" to item.id, "uid" to item.uid)
-                val image = if (json.optBoolean("image")) state.linkImage(item.uid) else null
+                val json = Native.obj("linkPreview", "id" to item.id, "uid" to item.uid, "fingerprint" to item.fingerprint)
+                val image = if (json.optBoolean("image")) state.linkImage(item.uid, item.fingerprint) else null
                 LinkPreview(json.optString("title"), json.optString("description"), image)
             }.getOrNull()
         }
@@ -398,7 +400,8 @@ fun HistoryList(
         if (state.loaded && items.isEmpty()) {
             item(span = StaggeredGridItemSpan.FullLine) { EmptyHistory(state) }
         }
-        fun tiles(list: List<ClipItem>) = items(list, key = { it.id }) {
+        // contentType lets the grid reuse an image tile's layout for another image tile.
+        fun tiles(list: List<ClipItem>) = items(list, key = { it.id }, contentType = { it.kind }) {
             Tile(state, it, it.id == activeId, imageHeight = imageHeight, onClick = { onClick(it) }, onLongClick = { onLongClick(it) })
         }
         if (state.query.isNotEmpty()) {

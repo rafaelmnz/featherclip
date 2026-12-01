@@ -56,22 +56,29 @@ pub fn make_panel(window: &slint::Window) {
 
 /// FeatherClip is a menu-bar app (`LSUIElement`): while the main window shows it becomes a
 /// regular app with a Dock icon and app menu, and goes back to the menu bar when it hides.
-pub fn follow_main_window(main: slint::Weak<featherclip_desktop::FeatherClip>) {
+/// Event driven: call the returned function when the main window may have been shown or
+/// hidden (its focus changes on both); it checks again shortly after, once Slint and AppKit
+/// agree on the window's visibility.
+pub fn follow_main_window(main: slint::Weak<featherclip_desktop::FeatherClip>) -> impl Fn() + Clone + 'static {
     use objc2_app_kit::NSApplicationActivationPolicy;
-    let timer = slint::Timer::default();
-    let mut regular = None;
-    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(300), move || {
+    let regular = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+    let apply = move || {
         let (Some(ui), Some(mtm)) = (main.upgrade(), MainThreadMarker::new()) else {
             return;
         };
         let visible = slint::ComponentHandle::window(&ui).is_visible();
-        if regular != Some(visible) {
-            regular = Some(visible);
+        if regular.get() != Some(visible) {
+            regular.set(Some(visible));
             let policy = if visible { NSApplicationActivationPolicy::Regular } else { NSApplicationActivationPolicy::Accessory };
             NSApplication::sharedApplication(mtm).setActivationPolicy(policy);
         }
-    });
-    std::mem::forget(timer);
+    };
+    apply();
+    move || {
+        apply();
+        let again = apply.clone();
+        slint::Timer::single_shot(std::time::Duration::from_millis(300), again);
+    }
 }
 
 /// Whether the system appearance is dark (System Settings › Appearance).

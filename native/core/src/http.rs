@@ -34,6 +34,15 @@ pub fn get_as(
         let lines = headers.lines().skip(1);
         match status {
             200..=299 if bytes.len() - body_start <= body_limit => {
+                // A connection closed early (servers often skip TLS close_notify, so an
+                // unexpected end is accepted) must not pass a cut-off body as complete.
+                let length = lines
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(header, _)| header.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, value)| value.trim().parse::<usize>().ok());
+                if length.is_some_and(|length| bytes.len() - body_start < length) {
+                    return None;
+                }
                 bytes.drain(..body_start);
                 return Some((url, bytes));
             }

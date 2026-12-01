@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        PrivateClips.schedule(this)
         state?.let {
             it.visible.value = true
             it.io { Native.request("probe") }

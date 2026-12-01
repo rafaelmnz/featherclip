@@ -6,7 +6,7 @@ use crate::{FeatherClip, HistoryWindow, Screen};
 use slint::{ComponentHandle, LogicalSize, Timer, TimerMode, Weak};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
-const SCREENS: [(Screen, &str); 7] = [
+const SCREENS: [(Screen, &str); 9] = [
     (Screen::Devices, "devices"),
     (Screen::AddDevice, "join"),
     (Screen::Settings, "settings"),
@@ -14,12 +14,16 @@ const SCREENS: [(Screen, &str); 7] = [
     (Screen::Storage, "storage"),
     (Screen::Ocr, "ocr"),
     (Screen::About, "about"),
+    (Screen::Security, "security"),
+    (Screen::Libraries, "libraries"),
 ];
 
 enum Step {
     Theme(bool),
     Go(Screen),
     Main(String),
+    /// The main window at another size (long texts wrap differently).
+    Size(f32, f32),
     History,
     Dock(String),
     Panel(i32),
@@ -51,6 +55,15 @@ pub fn start(folder: PathBuf, main: Weak<FeatherClip>) {
             steps.push(Step::Go(screen));
             steps.push(Step::Main(format!("{name}-{tag}")));
         }
+        // Long descriptions, whole pages at a narrow, a wider and a wide window, and back.
+        for (screen, name) in [(Screen::Security, "security"), (Screen::Libraries, "libraries")] {
+            steps.push(Step::Go(screen));
+            for (width, height) in [(680., 2200.), (980., 1600.), (1400., 1200.)] {
+                steps.push(Step::Size(width, height));
+                steps.push(Step::Main(format!("{name}-{}-{tag}", width as i32)));
+            }
+            steps.push(Step::Size(660., 700.));
+        }
         steps.push(Step::History);
         steps.push(Step::Dock(format!("history-{tag}")));
         for (panel, name) in [(1, "emoji"), (2, "symbols")] {
@@ -76,6 +89,7 @@ pub fn start(folder: PathBuf, main: Weak<FeatherClip>) {
             }
             Step::Go(screen) => ui.invoke_go(screen),
             Step::Main(name) => save(ui.window(), &folder, &name),
+            Step::Size(width, height) => ui.window().set_size(LogicalSize::new(width, height)),
             Step::History => ui.invoke_history(),
             Step::DockWidth(width) => {
                 if let Some(dock) = HISTORY.with(|history| history.borrow().as_ref().and_then(Weak::upgrade)) {

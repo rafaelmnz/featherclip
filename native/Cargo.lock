@@ -1686,7 +1686,7 @@ dependencies = [
 
 [[package]]
 name = "featherclip"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "arboard",
  "ashpd",
@@ -1711,7 +1711,7 @@ dependencies = [
 
 [[package]]
 name = "featherclip-android"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "featherclip-core",
  "image",
@@ -1722,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "featherclip-core"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "blake3",
  "getrandom 0.4.3",
@@ -1748,7 +1748,7 @@ dependencies = [
 
 [[package]]
 name = "featherclip-desktop"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "emojis",
  "featherclip-core",
@@ -1763,7 +1763,7 @@ dependencies = [
 
 [[package]]
 name = "featherclip-macos"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "blake3",
  "dispatch2",
@@ -1784,7 +1784,7 @@ dependencies = [
 
 [[package]]
 name = "featherclip-windows"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "blake3",
  "featherclip-core",

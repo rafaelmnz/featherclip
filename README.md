@@ -96,8 +96,8 @@ Get the latest build from [Releases](../../releases):
 
 | Platform | File | Needs |
 |---|---|---|
-| Windows 11 on Arm (Snapdragon) | `FeatherClip-<version>-windows-arm64-setup.exe` or the portable `.zip` | Installs per user, no admin rights. Win+V opens the history |
-| Linux (Ubuntu 22.04 or newer, GNOME) | `featherclip_<version>_arm64.deb` | `sudo apt install ./featherclip_<version>_arm64.deb` |
+| Windows 11 | `FeatherClip-<version>-windows-x64-setup.exe` (Intel/AMD) or `-windows-arm64-setup.exe` (Snapdragon), or the portable `.zip` | Installs per user, no admin rights. Win+V opens the history. To use it over apps running as administrator, turn on Settings › Shortcuts › Work over administrator windows |
+| Linux (Ubuntu 22.04 or newer, GNOME) | `featherclip_<version>_amd64.deb` (Intel/AMD) or `_arm64.deb` | `sudo apt install ./featherclip_<version>_amd64.deb` |
 | macOS (Apple silicon) | `FeatherClip-<version>-macos-arm64.dmg` | macOS 14 or newer. Self-signed: right-click › Open the first time, then allow Accessibility for pasting and hold ⌘V |
 | Android (arm64) | `FeatherClip-<version>-android-arm64.apk` | Android 12 or newer |
 

@@ -173,19 +173,7 @@ impl Relay {
             .await
             .map_err(|_| "The device could not be reached over the internet")?
         }).map_err(|error| error.to_string())?;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-        let address = listener.local_addr()?;
-        listener.set_nonblocking(true)?;
-        let listener = {
-            let _context = self.runtime.enter();
-            tokio::net::TcpListener::from_std(listener)?
-        };
-        self.runtime.spawn(async move {
-            if let Ok(Ok((local, _))) = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await {
-                bridge(local, send, receive, connection).await;
-            }
-        });
-        Ok(std::net::TcpStream::connect_timeout(&address, Duration::from_secs(3))?)
+        local_bridge(&self.runtime, send, receive, connection)
     }
 }
 
@@ -216,20 +204,44 @@ pub fn dial_pairing(code: &str) -> Result<(PairingDial, std::net::TcpStream)> {
         .await
         .map_err(|_| "No device with this code was found")?
     }).map_err(|_| "No device with this code was found. Check the code, or that the other device shows it.")?;
+    let stream = local_bridge(&runtime, send, receive, connection)?;
+    Ok((PairingDial { runtime, endpoint }, stream))
+}
+
+/// Returns a local TCP connection carrying the QUIC stream. The client side connects
+/// first, so the bridge accepts only that socket: another local process that connects
+/// to the port in between is dropped instead of being handed the stream.
+fn local_bridge(
+    runtime: &tokio::runtime::Runtime,
+    send: SendStream,
+    receive: RecvStream,
+    connection: Connection,
+) -> Result<std::net::TcpStream> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     let address = listener.local_addr()?;
+    // The kernel completes the handshake from the backlog before any accept.
+    let stream = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+    let client = stream.local_addr()?;
     listener.set_nonblocking(true)?;
     let listener = {
         let _context = runtime.enter();
         tokio::net::TcpListener::from_std(listener)?
     };
     runtime.spawn(async move {
-        if let Ok(Ok((local, _))) = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await {
+        let accept = async {
+            loop {
+                match listener.accept().await {
+                    Ok((local, from)) if from == client => return Some(local),
+                    Ok(_) => continue,
+                    Err(_) => return None,
+                }
+            }
+        };
+        if let Ok(Some(local)) = tokio::time::timeout(Duration::from_secs(10), accept).await {
             bridge(local, send, receive, connection).await;
         }
     });
-    let stream = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
-    Ok((PairingDial { runtime, endpoint }, stream))
+    Ok(stream)
 }
 
 impl Drop for PairingDial {

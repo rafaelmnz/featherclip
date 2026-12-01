@@ -470,6 +470,15 @@ impl Store {
             connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         connection.execute_batch(SYNC)?;
+        // 0.9.1: the history order has an index, so a page of the history reads only
+        // its own rows (and not every image) instead of sorting the whole table.
+        // Private text indexed by 0.9.0 (edited, or copied again as private) leaves
+        // the search index; the history_updated trigger updates FTS.
+        connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS history_order ON history(favorite DESC,saved_at DESC,id DESC);
+             UPDATE history SET search_text='' WHERE search_text<>''
+                 AND uid IN (SELECT uid FROM private_clips);",
+        )?;
         // Images are read automatically unless the person turned it off.
         connection.execute(
             "INSERT OR IGNORE INTO preferences(key,value) VALUES('auto-ocr','1')",
@@ -740,6 +749,10 @@ impl Store {
         if let Some((id, uid, received_at, newest)) = existing {
             if private {
                 mark_private(connection, &uid, clip.keep)?;
+                // Text already in the history may have been indexed before it was private.
+                connection
+                    .prepare_cached("UPDATE history SET search_text='' WHERE id=?1 AND search_text<>''")?
+                    .execute([id])?;
             }
             let echo = crate::sync::now_ms() - received_at < ECHO_WINDOW_MS;
             if origin != Origin::Capture || clip.kind == Kind::Image || newest || echo {
@@ -986,20 +999,21 @@ impl Store {
             if duplicate {
                 return Err("The history already contains this text".into());
             }
+            let private: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM private_clips WHERE uid=?1)",
+                [&uid],
+                |row| row.get(0),
+            )?;
+            // Private text stays out of the search index after an edit too.
+            let search_text = if private { "" } else { clip.search_text.as_str() };
             let clock = crate::sync::tick(connection)?;
             connection.execute(
                 "UPDATE history SET kind=?1,body=?2,search_text=?3,fingerprint=?4,hlc=?5,copied=0
                  WHERE id=?6",
-                params![
-                    clip.kind.key(),
-                    clip.body,
-                    clip.search_text,
-                    fingerprint.as_bytes(),
-                    clock,
-                    id
-                ],
+                params![clip.kind.key(), clip.body, search_text, fingerprint.as_bytes(), clock, id],
             )?;
-            crate::sync::log_change(connection, &uid, None)
+            crate::sync::log_change(connection, &uid, None)?;
+            crate::sync::keep_local_private(connection, &uid)
         })
     }
 
@@ -1435,6 +1449,91 @@ mod tests {
         let left: Vec<String> = store.search("", None)?.into_iter().map(|row| row.text).collect();
         assert_eq!(left, [PRIVATE_MASK]);
         assert!(store.next_expiry().is_none());
+        Ok(())
+    }
+
+    /// Deleting or expiring private text that never left this device must not queue a
+    /// synced deletion: its fingerprint is an unkeyed hash of the text. A private clip
+    /// received from a peer still syncs its deletion.
+    #[test]
+    fn local_private_text_leaves_only_a_local_tombstone() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("history.sqlite3"))?;
+        let count = |sql: &str| -> i64 { store.connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+        store.capture(&Clip::private_text("123456".into(), None))?;
+        store.capture(&Clip::private_text("654321".into(), None))?;
+        let ids: Vec<i32> = store.search("", None)?.into_iter().map(|row| row.id).collect();
+        store.remove(ids[0])?;
+        store.connection.execute("UPDATE private_clips SET expires_at=unixepoch()-1", [])?;
+        assert_eq!(store.remove_expired()?.len(), 1);
+        assert_eq!(count("SELECT count(*) FROM changes"), 0);
+        assert_eq!(count("SELECT count(*) FROM tombstones WHERE local=1"), 2);
+        assert_eq!(count("SELECT count(*) FROM tombstones WHERE local=0"), 0);
+
+        // Received from a peer (local=2): the deletion syncs.
+        store.capture(&Clip::text("from a peer".into()))?;
+        store.connection.execute(
+            "INSERT INTO private_clips(uid,expires_at,local) SELECT uid,0,2 FROM history", [])?;
+        store.connection.execute("DELETE FROM changes", [])?;
+        let id = store.search("", None)?[0].id;
+        store.remove(id)?;
+        assert_eq!(count("SELECT count(*) FROM changes"), 1);
+        assert_eq!(count("SELECT count(*) FROM tombstones WHERE local=0"), 1);
+        Ok(())
+    }
+
+    /// Private text stays out of the search index when edited, when text already in the
+    /// history is copied again as private, and after upgrading from 0.9.0.
+    #[test]
+    fn private_text_never_reaches_the_search_index() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("history.sqlite3");
+        let indexed = |store: &Store, word: &str| -> i64 {
+            store
+                .connection
+                .query_row("SELECT count(*) FROM history_fts WHERE history_fts MATCH ?1", [word], |row| row.get(0))
+                .unwrap()
+        };
+        {
+            let store = Store::open(&path)?;
+            store.capture(&Clip::private_text("swordfish".into(), None))?;
+            let id = store.search("", None)?[0].id;
+            store.edit(id, "swordfish marlin".into())?;
+            assert_eq!(indexed(&store, "marlin"), 0, "edit");
+            assert!(store.get(id)?.unwrap().private);
+
+            store.capture(&Clip::text("tuna sandwich".into()))?;
+            assert_eq!(indexed(&store, "tuna"), 1);
+            store.capture(&Clip::private_text("tuna sandwich".into(), None))?;
+            assert_eq!(indexed(&store, "tuna"), 0, "copied again as private");
+
+            // What 0.9.0 left behind.
+            store.connection.execute(
+                "UPDATE history SET search_text=body WHERE uid IN (SELECT uid FROM private_clips)", [])?;
+            assert_eq!(indexed(&store, "marlin"), 1);
+        }
+        let store = Store::open(&path)?;
+        assert_eq!(indexed(&store, "marlin") + indexed(&store, "tuna"), 0, "upgrade");
+        Ok(())
+    }
+
+    /// The history page is read through the order index: no sort of the whole table,
+    /// so not every image is read on each refresh.
+    #[test]
+    fn history_page_uses_the_order_index() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("history.sqlite3"))?;
+        let plan: Vec<String> = store
+            .connection
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM history WHERE (?1 IS NULL OR kind=?1) AND ?2 IS NULL
+                 ORDER BY favorite DESC,saved_at DESC,id DESC LIMIT 60",
+            )?
+            .query_map(params![Option::<String>::None, Option::<String>::None], |row| row.get::<_, String>(3))?
+            .collect::<rusqlite::Result<_>>()?;
+        let plan = plan.join("\n");
+        assert!(plan.contains("history_order"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
         Ok(())
     }
 

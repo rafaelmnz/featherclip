@@ -147,9 +147,14 @@ impl Platform for MacOs {
         if let Some(folder) = snapshot::folder() {
             snapshot::start(folder, main.as_weak());
         }
-        appkit::follow_main_window(main.as_weak());
+        let follow = appkit::follow_main_window(main.as_weak());
         let view = main.as_weak();
         main.window().on_winit_window_event(move |window, event| {
+            use slint::winit_030::winit::event::WindowEvent;
+            // Showing the main window focuses it, and hiding it takes the focus away.
+            if matches!(event, WindowEvent::Focused(_) | WindowEvent::Occluded(_) | WindowEvent::CloseRequested) {
+                follow();
+            }
             if let slint::winit_030::winit::event::WindowEvent::ThemeChanged(theme) = event {
                 let dark = *theme == slint::winit_030::winit::window::Theme::Dark;
                 if let Some(ui) = view.upgrade() {

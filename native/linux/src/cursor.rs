@@ -113,10 +113,8 @@ fn desktop_choice(resources: Option<&XResources>) -> Choice {
 /// FeatherClip started with (see the module notes). Runs on its own thread and X
 /// connection; calls `on_stale` once when they differ.
 pub fn watch(on_stale: impl FnOnce() + Send + 'static) {
+    // Also with nothing chosen at start-up: the desktop may publish its values later.
     let Some(configured) = CONFIGURED.get() else { return };
-    if configured.size.is_none() && configured.theme.is_none() {
-        return;
-    }
     let _ = std::thread::Builder::new()
         .name("featherclip-cursor".into())
         .spawn(move || {
@@ -128,6 +126,17 @@ pub fn watch(on_stale: impl FnOnce() + Send + 'static) {
             if connection.change_window_attributes(root, &events).is_err() || connection.flush().is_err() {
                 return;
             }
+            let stale = || {
+                let now = desktop_choice(read_x_resources().as_ref());
+                now.size.is_some() && &now != configured
+            };
+            // The desktop can publish its values between `configure` and this point (at
+            // login, gnome-settings-daemon updates them once the Xwayland scale is set):
+            // no change event would follow, so compare once now.
+            if stale() {
+                on_stale();
+                return;
+            }
             while let Ok(event) = connection.wait_for_event() {
                 let Event::PropertyNotify(event) = event else { continue };
                 if event.window != root || event.atom != u32::from(AtomEnum::RESOURCE_MANAGER) {
@@ -136,8 +145,7 @@ pub fn watch(on_stale: impl FnOnce() + Send + 'static) {
                 // gnome-settings-daemon rewrites the database several times in a row.
                 std::thread::sleep(Duration::from_secs(1));
                 while connection.poll_for_event().ok().flatten().is_some() {}
-                let now = desktop_choice(read_x_resources().as_ref());
-                if now.size.is_some() && &now != configured {
+                if stale() {
                     on_stale();
                     return;
                 }

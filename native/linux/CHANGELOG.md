@@ -1,8 +1,20 @@
 # FeatherClip changelog
 
+## 0.9.1
+
+- Private text stays private: deleting or expiring a password or one-time code that never left this device no longer tells your other devices anything about it, and private text is never searchable, also after editing it or copying it again as private.
+- Windows: passwords and other private text no longer appear in Windows' clipboard history (Win+V) or the cloud clipboard, and are cleared from the clipboard when their time is up.
+- Windows: Work over administrator windows now runs a copy of FeatherClip in Program Files, which other programs can't change. After an update Windows asks once to refresh that copy.
+- Faster history: opening, searching and filtering read only the clips on screen, and searching no longer wakes sync.
+- Sync: an interrupted sync still shows what arrived and removes deleted files; a clip's contents are read only when the other device needs them.
+- Battery: fewer wakeups on Windows and macOS while idle, private text expiry without a timer every few seconds, and the internet relay stops trying all the time when a paired device has been off for a while.
+- Android: private text also expires on time when the phone was asleep, an edited link shows its new preview, images scrolled back into view appear at once, and a failed English OCR download is tried again.
+- Desktop: rows with a long description (Security, Libraries, Settings) grow to fit it at any window size, so their text no longer runs into the next row.
+- Linux: the pointer over FeatherClip no longer stays too small when FeatherClip starts at login before GNOME has set the display scale.
+
 ## 0.9.0
 
-- Windows (Arm64, Windows 11): first build of the app, same interface as Linux and macOS. Clipboard history, paste into the previous app, Win+V opens the history (like Super+V on Linux; it takes over from Windows' own clipboard history while FeatherClip runs, and can be changed in Settings › Shortcuts, where "Hold Ctrl+V to open" is also available), Esc or a click outside closes it, drag clips out into other apps (text, images as PNG files, files), tray icon in the top-bar style that follows a light or dark taskbar (click to open or close the history, right-click for the menu), start at sign-in, pairing and sync, text recognition in images with Windows' own OCR, Add file and the sync chime. Comes as an installer that needs no admin rights, or as a portable zip.
+- Windows (Arm64, Windows 11): first build of the app, same interface as Linux and macOS. Clipboard history, paste into the previous app, Win+V opens the history (like Super+V on Linux; it takes over from Windows' own clipboard history while FeatherClip runs, and can be changed in Settings › Shortcuts, where a switch gives Win+V back to Windows), Esc or a click outside closes it, the history opens over the taskbar, drag clips out into other apps (text, images as PNG files, files), tray icon in the top-bar style that follows a light or dark taskbar (click to open or close the history, right-click for the menu), start at sign-in, pairing and sync, text recognition in images with Windows' own OCR, Add file and the sync chime. Comes as an installer that needs no admin rights, or as a portable zip. Settings › Shortcuts › Work over administrator windows (off by default) lets Win+V and paste work while an app running as administrator is in front: Windows asks for admin approval once to set it up, and FeatherClip then starts with admin rights through a scheduled task.
 
 - Pairing spreads: when A is paired with B and B then pairs with C, A and C find each other and sync too. A device you forget stays forgotten (only pairing with it again brings it back).
 - Passwords and other private text: text that password managers and apps mark as private is now kept, hidden as dots in the history and never searchable. New settings under Settings › Passwords and other private text: Sync private text (off unless you turn it on) and Keep private text for 1 minute, 5 minutes, 1 hour, 1 day or always. When the time is up it is removed from the history on every device, and from the clipboard if it is still there.

@@ -42,6 +42,7 @@ class FeatherApp : Application() {
             Ocr.start(context.applicationContext)
             Screenshots.update(context)
             PrivateClips.schedule(context)
+            PrivateClips.watchScreen(context)
         }
 
         private fun pump(context: Context) {

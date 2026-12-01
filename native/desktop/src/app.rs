@@ -538,7 +538,7 @@ impl<P: Platform> App<P> {
                 ui.set_code_notice("Pairing closed after too many wrong codes.".into());
             }
             // Another device changed the shared history (new clips, pins, edits, deletions).
-            DeviceEvent::Changed => self.update_history(),
+            DeviceEvent::Changed => self.refresh_history(),
             // A clip copied on another device: ready to paste here. Always on, never re-recorded.
             DeviceEvent::Clipboard(clip) => {
                 self.sync_sound();
@@ -549,7 +549,7 @@ impl<P: Platform> App<P> {
             DeviceEvent::Transfer { received, total, .. } => {
                 if received >= total {
                     self.sync_sound();
-                    self.update_history();
+                    self.refresh_history();
                 }
             }
             DeviceEvent::Status(message) => {
@@ -676,7 +676,7 @@ impl<P: Platform> App<P> {
         }
         let result = self.store.borrow_mut().finish_image_ocr(job, text);
         match result {
-            Ok(true) => self.update_history(),
+            Ok(true) => self.refresh_history(),
             Ok(false) => {}
             Err(error) => {
                 eprintln!("Could not update the image search index: {error}");
@@ -1025,6 +1025,12 @@ impl<P: Platform> App<P> {
         if let Some(devices) = &self.devices {
             devices.changed();
         }
+        self.refresh_history();
+    }
+
+    /// Shows the history as stored, without waking sync: for search, filters, paging and
+    /// changes that came from other devices or stay on this one (OCR).
+    fn refresh_history(&self) {
         if self.store.borrow().next_expiry().is_some() {
             watch_private();
         }
@@ -1163,6 +1169,10 @@ impl<P: Platform> App<P> {
     }
 
     fn toggle_history(self: &Rc<Self>) {
+        // The expiry timer runs on a clock that pauses during sleep: check on opening too.
+        if !self.platform.history_window_open() {
+            self.remove_expired_private();
+        }
         let result = (|| {
             if self.history.borrow().is_none() {
                 let ui = self.platform.create_history_window()?;
@@ -1188,18 +1198,18 @@ impl<P: Platform> App<P> {
                     app.reset_selection();
                     *app.query.borrow_mut() = query.to_string();
                     app.history_limit.set(HISTORY_PAGE_SIZE);
-                    app.update_history();
+                    app.refresh_history();
                 }));
                 ui.on_filter(self.handler(|app, filter| {
                     app.reset_selection();
                     app.filter.set(filter);
                     app.history_limit.set(HISTORY_PAGE_SIZE);
-                    app.update_history();
+                    app.refresh_history();
                 }));
                 ui.on_load_more(self.action(|app| {
                     app.history_limit
                         .set(app.history_limit.get() + HISTORY_PAGE_SIZE);
-                    app.update_history();
+                    app.refresh_history();
                 }));
                 ui.on_refresh_previews(self.action(|app| {
                     if let Some(ui) = app.history.borrow().as_ref() {
@@ -2032,20 +2042,22 @@ pub fn run<P: Platform>(
         }),
     );
     app.cleanup_storage();
-    // Private text leaves within a few seconds of its time.
+    // Private text leaves at its time: one timer for the next expiry, at most a minute
+    // ahead, because Slint's clock pauses while the computer sleeps (a long timer would
+    // fire late after waking). Rearmed on every history change and after each run.
     let start_private = app.action(|app| {
+        let Some(seconds) = app.store.borrow().next_expiry() else {
+            PRIVATE_TIMER.with(|timer| timer.stop());
+            return;
+        };
+        let delay = std::time::Duration::from_secs(seconds.clamp(1, 60) as u64);
         PRIVATE_TIMER.with(|timer| {
-            if timer.running() {
-                return;
-            }
             timer.start(
-                slint::TimerMode::Repeated,
-                std::time::Duration::from_secs(5),
+                slint::TimerMode::SingleShot,
+                delay,
                 app.action(|app| {
                     app.remove_expired_private();
-                    if app.store.borrow().next_expiry().is_none() {
-                        PRIVATE_TIMER.with(|timer| timer.stop());
-                    }
+                    watch_private();
                 }),
             );
         });

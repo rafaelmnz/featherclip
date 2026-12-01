@@ -107,6 +107,10 @@ impl Clipboard {
         }
         if quiet {
             items.push((formats.exclude, Vec::new()));
+        }
+        // Private text (passwords, one-time codes) stays out of Windows' clipboard history
+        // and cloud clipboard, like quiet writes.
+        if quiet || clip.private {
             items.push((formats.history, 0u32.to_le_bytes().to_vec()));
             items.push((formats.cloud, 0u32.to_le_bytes().to_vec()));
         }
@@ -122,6 +126,33 @@ impl Clipboard {
         }
         Ok(())
     }
+
+    /// Empties the clipboard if it still holds one of these texts (private text whose time
+    /// is up).
+    pub fn clear_if_holding(&self, texts: &[String]) {
+        let owner = HWND(OWNER.load(Ordering::Relaxed) as *mut _);
+        let Ok(_open) = OpenGuard::open(owner) else {
+            return;
+        };
+        let Some(bytes) = data(u32::from(CF_UNICODETEXT.0), TEXT_LIMIT) else {
+            return;
+        };
+        if texts.contains(&utf16_text(&bytes)) {
+            let _ = unsafe { EmptyClipboard() };
+        }
+    }
+}
+
+/// Largest CF_UNICODETEXT that can hold text within MAX_TEXT_BYTES: each UTF-16 unit is at
+/// least one UTF-8 byte, plus the terminator.
+const TEXT_LIMIT: usize = 2 * MAX_TEXT_BYTES + 2;
+/// Largest packed bitmap within MAX_IMAGE_BYTES of pixels, with room for headers and masks.
+const DIB_LIMIT: usize = MAX_IMAGE_BYTES + 4096;
+
+fn utf16_text(bytes: &[u8]) -> String {
+    let units: Vec<u16> =
+        bytes.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).take_while(|unit| *unit != 0).collect();
+    String::from_utf16_lossy(&units)
 }
 
 /// Holds the clipboard open; it is closed when dropped.
@@ -160,11 +191,21 @@ fn global(bytes: &[u8]) -> history::Result<HGLOBAL> {
     Ok(memory)
 }
 
-/// The bytes of a clipboard format (the clipboard must be open).
-fn data(format: u32) -> Option<Vec<u8>> {
+/// Size of a clipboard format's data (the clipboard must be open).
+fn data_size(format: u32) -> Option<usize> {
+    let handle = unsafe { GetClipboardData(format) }.ok()?;
+    Some(unsafe { GlobalSize(HGLOBAL(handle.0)) })
+}
+
+/// The bytes of a clipboard format (the clipboard must be open); `None` when it is larger
+/// than `limit`, checked before anything is copied.
+fn data(format: u32, limit: usize) -> Option<Vec<u8>> {
     let handle = unsafe { GetClipboardData(format) }.ok()?;
     let memory = HGLOBAL(handle.0);
     let size = unsafe { GlobalSize(memory) };
+    if size > limit {
+        return None;
+    }
     let source = unsafe { GlobalLock(memory) };
     if source.is_null() {
         return None;
@@ -243,14 +284,17 @@ fn read(owner: HWND) -> Result<Option<Clip>, String> {
     if has(formats.exclude) || has(formats.viewer_ignore) || has(u32::from(CF_HDROP.0)) || has(formats.file_descriptor) {
         return Ok(None);
     }
-    if has(formats.history) && data(formats.history).is_some_and(|value| value.iter().all(|byte| *byte == 0)) {
+    if has(formats.history) && data(formats.history, 64).is_some_and(|value| value.iter().all(|byte| *byte == 0)) {
         return Ok(None);
     }
-    if has(u32::from(CF_UNICODETEXT.0))
-        && let Some(bytes) = data(u32::from(CF_UNICODETEXT.0))
+    let text_format = u32::from(CF_UNICODETEXT.0);
+    if has(text_format) && data_size(text_format).is_some_and(|size| size > TEXT_LIMIT) {
+        return Err("Clipboard text exceeds the 8 MiB limit".into());
+    }
+    if has(text_format)
+        && let Some(bytes) = data(text_format, TEXT_LIMIT)
     {
-        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).take_while(|unit| *unit != 0).collect();
-        let text = String::from_utf16_lossy(&units);
+        let text = utf16_text(&bytes);
         if text.len() > MAX_TEXT_BYTES {
             return Err("Clipboard text exceeds the 8 MiB limit".into());
         }
@@ -258,21 +302,21 @@ fn read(owner: HWND) -> Result<Option<Clip>, String> {
             return Ok(Some(Clip::text(text)));
         }
     }
+    if has(formats.html) && data_size(formats.html).is_some_and(|size| size > MAX_TEXT_BYTES) {
+        return Err("Clipboard HTML exceeds the 8 MiB limit".into());
+    }
     if has(formats.html)
-        && let Some(bytes) = data(formats.html)
+        && let Some(bytes) = data(formats.html, MAX_TEXT_BYTES)
     {
-        if bytes.len() > MAX_TEXT_BYTES {
-            return Err("Clipboard HTML exceeds the 8 MiB limit".into());
-        }
         let html = html_fragment(&bytes);
         return Ok(clipboard_markup::visible_text(&html).map(Clip::text));
     }
+    if has(formats.png) && data_size(formats.png).is_some_and(|size| size > MAX_IMAGE_BYTES) {
+        return Err("Clipboard image exceeds the 48 MiB limit".into());
+    }
     let image = if has(formats.png)
-        && let Some(png) = data(formats.png)
+        && let Some(png) = data(formats.png, MAX_IMAGE_BYTES)
     {
-        if png.len() > MAX_IMAGE_BYTES {
-            return Err("Clipboard image exceeds the 48 MiB limit".into());
-        }
         let image = decode_image(&png).map_err(|error| error.to_string())?;
         Some((image.width(), image.height(), image.into_raw()))
     } else {
@@ -280,7 +324,7 @@ fn read(owner: HWND) -> Result<Option<Clip>, String> {
             .into_iter()
             .map(|format| u32::from(format.0))
             .filter(|format| has(*format))
-            .find_map(|format| data(format).and_then(|bytes| dib_to_rgba(&bytes)))
+            .find_map(|format| data(format, DIB_LIMIT).and_then(|bytes| dib_to_rgba(&bytes)))
     };
     if let Some((width, height, rgba)) = image {
         if rgba.len() > MAX_IMAGE_BYTES * 4 {
@@ -332,9 +376,13 @@ fn dib_to_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         _ => return None,
     };
     let (width, top_down, height) = (width as usize, height < 0, height.unsigned_abs() as usize);
+    // Refuse sizes beyond the image limit before allocating anything for them.
+    if width.checked_mul(height)?.checked_mul(4)? > MAX_IMAGE_BYTES {
+        return None;
+    }
     let stride = (width * usize::from(bits) / 8).div_ceil(4) * 4;
-    let start = header + extra + colors_used * 4;
-    let pixels = bytes.get(start..start + stride * height)?;
+    let start = header.checked_add(extra)?.checked_add(colors_used.checked_mul(4)?)?;
+    let pixels = bytes.get(start..start.checked_add(stride.checked_mul(height)?)?)?;
     let channel = |value: u32, mask: u32| {
         if mask == 0 {
             return None;
