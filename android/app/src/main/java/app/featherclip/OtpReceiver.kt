@@ -47,14 +47,17 @@ class OtpReceiver : BroadcastReceiver() {
         /** A text older than this (a held-back broadcast) is not copied. */
         private const val MAX_AGE_MS = 10 * 60 * 1000L
         private const val DUPLICATE_WINDOW_MS = MAX_AGE_MS
+        /** Used when the default SMS app can't be read. */
+        private val MESSAGING_APPS = setOf("com.google.android.apps.messaging", "com.samsung.android.messaging")
         private val lock = Any()
         private var lastCode: String? = null
         private var lastAt = 0L
 
         /** A new-message notification from the default SMS app (also covers RCS chats). */
         fun fromNotification(context: Context, event: android.view.accessibility.AccessibilityEvent) {
-            val sms = runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull() ?: return
-            if (event.packageName?.toString() != sms) return
+            val pkg = event.packageName?.toString() ?: return
+            val sms = runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull()
+            if (pkg != sms && pkg !in MESSAGING_APPS) return
             val text = event.text.joinToString(" ")
             if (text.isBlank() || text.none { it.isDigit() }) return
             val app = context.applicationContext
