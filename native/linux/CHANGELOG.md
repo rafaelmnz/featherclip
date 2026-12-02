@@ -1,5 +1,9 @@
 # FeatherClip changelog
 
+## Unreleased
+
+- Android 17: Copy one-time codes works again. Android 17 holds back text messages with a code for hours from apps built for it, so codes never reached FeatherClip; now they're copied the moment the text arrives.
+
 ## 0.9.2
 
 - Notification sound: Settings › Notification sound lets you pick the sound played when a clip arrives from another device, and hear each one first. Seven sounds, all soft; the new default is Low duet. The original chime is still there as Classic chime.

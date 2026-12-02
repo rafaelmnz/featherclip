@@ -241,7 +241,7 @@ UI rules that matter when changing `featherclip.slint`:
   sleep), `Screenshots`, `Ocr` (ML Kit), `Sound`, `BootReceiver`.
 - UI (`ui/`): Compose screens `Main`, `History`, `Pairing`, `Screens` (Settings, Storage,
   About), `ImageApps`, `Theme`. State in `AppState`.
-- minSdk 31, targetSdk 37. Release signing needs the owner's keystore (not in the repo).
+- minSdk 31, targetSdk 36 (37 would make Android 17 hold back one-time-code texts for hours; see `OtpReceiver.kt`), compileSdk 37. Release signing needs the owner's keystore (not in the repo).
 
 ## 10. How changes are verified
 

@@ -71,6 +71,12 @@ Every platform's build steps and the exact tool versions: `BUILDING.md`. Release
 
 ## 4. Changes
 
+### Unreleased: Android one-time codes on Android 17
+
+| Change | Where | Verified |
+|---|---|---|
+| Android 17 holds back `SMS_RECEIVED` for texts with a one-time code for about three hours from apps targeting SDK 37 (compat change 437043173 `FILTER_GENERIC_OTP`; exempt: default SMS app and a few others), so Copy one-time codes never fired on the owner's Z Fold7. The app now targets SDK 36 (compileSdk stays 37), which turns that filter off for it. The receiver ignores texts older than 10 minutes, so a held-back broadcast can't copy an expired code, and logs each step (step names only, never the text or the code). Tried and dropped: reading the code from the SMS app's notification through `CaptureService`; on the Fold7 it never received the code | `android/app/build.gradle.kts` (`targetSdk`), `OtpReceiver.kt` | On the owner's Z Fold7 (Android 17): before, `FILTER_GENERIC_OTP` applied and the receiver never ran; after, a QGenda code text was copied 0.47 s after arrival (`one-time codes: copied` log, RECEIVE_SMS and WRITE_CLIPBOARD appops) |
+
 ### 0.9.2: notification sound picker, smooth Linux slide
 
 | Change | Where | Verified |
