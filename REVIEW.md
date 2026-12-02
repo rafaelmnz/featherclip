@@ -71,7 +71,7 @@ Every platform's build steps and the exact tool versions: `BUILDING.md`. Release
 
 ## 4. Changes
 
-### Unreleased: Android one-time codes on Android 17
+### 0.9.2 (Android APK replaced 2026-12-02, same version): one-time codes on Android 17
 
 | Change | Where | Verified |
 |---|---|---|
