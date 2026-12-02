@@ -14,6 +14,11 @@ import android.provider.Telephony
  * from apps targeting SDK 37 (compat change FILTER_GENERIC_OTP), unless the app is the
  * default SMS app or a few other exempt kinds. That is why the app targets SDK 36. Texts
  * older than [MAX_AGE_MS] are ignored, so a held-back broadcast never copies an expired code.
+ *
+ * Codes sent as RCS chats (Google's verification codes, for example) never arrive as SMS, so
+ * [CaptureService] also passes the default SMS app's new-message notifications here. On a
+ * Galaxy Z Fold7 (Android 17) the accessibility event carries the notification's visible text
+ * but not the Notification object. A code arriving both ways is copied once.
  * Log lines name the step only, never the message or the code.
  */
 class OtpReceiver : BroadcastReceiver() {
@@ -31,7 +36,7 @@ class OtpReceiver : BroadcastReceiver() {
         val app = context.applicationContext
         Thread {
             try {
-                handle(app, text)
+                handle(app, text, "sms")
             } finally {
                 done.finish()
             }
@@ -41,26 +46,49 @@ class OtpReceiver : BroadcastReceiver() {
     companion object {
         /** A text older than this (a held-back broadcast) is not copied. */
         private const val MAX_AGE_MS = 10 * 60 * 1000L
+        private const val DUPLICATE_WINDOW_MS = MAX_AGE_MS
+        private val lock = Any()
+        private var lastCode: String? = null
+        private var lastAt = 0L
+
+        /** A new-message notification from the default SMS app (also covers RCS chats). */
+        fun fromNotification(context: Context, event: android.view.accessibility.AccessibilityEvent) {
+            val sms = runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull() ?: return
+            if (event.packageName?.toString() != sms) return
+            val text = event.text.joinToString(" ")
+            if (text.isBlank() || text.none { it.isDigit() }) return
+            val app = context.applicationContext
+            Thread { handle(app, text, "notification") }.start()
+        }
 
         /** Copies the code in [text], if any (and if the setting is on). Call off the main thread. */
-        private fun handle(context: Context, text: String) {
+        private fun handle(context: Context, text: String, route: String) {
             try {
                 FeatherApp.start(context)
                 // Every code has a digit; skip the engine for messages without one.
                 if (text.none { it.isDigit() }) {
-                    log("no digits")
+                    log("$route: no digits")
                     return
                 }
                 val code = Native.obj("smsCode", "text" to text).optString("code")
                 if (code.isEmpty() || code == "null") {
-                    log("no code found, or the setting is off")
+                    log("$route: no code found, or the setting is off")
                     return
+                }
+                val now = System.currentTimeMillis()
+                synchronized(lock) {
+                    if (code == lastCode && now - lastAt < DUPLICATE_WINDOW_MS) {
+                        log("$route: already copied")
+                        return
+                    }
+                    lastCode = code
+                    lastAt = now
                 }
                 Clipboard.writeText(context, code, sensitive = true)
                 PrivateClips.schedule(context)
-                log("copied")
+                log("copied ($route)")
             } catch (error: Throwable) {
-                log("failed (${error.javaClass.simpleName})")
+                log("$route: failed (${error.javaClass.simpleName})")
             }
         }
 
