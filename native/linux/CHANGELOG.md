@@ -2,7 +2,7 @@
 
 ## 0.9.2
 
-- Android 17: Copy one-time codes works again. Android 17 holds back text messages with a code for hours from apps built for it, so codes never reached FeatherClip; now they're copied the moment the text arrives.
+- Android 17: Copy one-time codes works again. Android 17 holds back text messages with a code for hours from apps built for it, so codes never reached FeatherClip; now they're copied the moment the text arrives. Codes sent as chat messages in Google Messages (RCS, like Google's own verification codes) are copied too; this needs Settings › Background capture.
 - Notification sound: Settings › Notification sound lets you pick the sound played when a clip arrives from another device, and hear each one first. Seven sounds, all soft; the new default is Low duet. The original chime is still there as Classic chime.
 - Linux: the history window slides up and down smoothly at your screen's refresh rate (60, 120 Hz or more). GNOME Shell now animates the slide; log out and back in once after updating so it loads the new FeatherClip Integration.
 - Linux: after restarting itself to match the pointer size, FeatherClip keeps its name in process lists.
