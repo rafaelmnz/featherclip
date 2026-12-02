@@ -71,6 +71,12 @@ Every platform's build steps and the exact tool versions: `BUILDING.md`. Release
 
 ## 4. Changes
 
+### Unreleased: Android one-time codes on Android 17
+
+| Change | Where | Verified |
+|---|---|---|
+| Android 17 holds back `SMS_RECEIVED` for texts with a one-time code for about three hours from apps targeting SDK 37 (compat change 437043173 `FILTER_GENERIC_OTP`; exempt: default SMS app and a few others), so Copy one-time codes never fired on the owner's Z Fold7. Codes are now also read from the default SMS app's new-message notification through `CaptureService` (needs Background capture on; also covers RCS chats). The receiver ignores texts older than 10 minutes so the late broadcast doesn't copy an expired code, and a code arriving by both routes is copied once. Only notifications from the default SMS app are read; the message text isn't stored | `OtpReceiver.kt` (`handle`, `notificationText`), `CaptureService.kt` (`otpFromNotification`) | Diagnosed on the phone with `dumpsys platform_compat`, broadcast history and appops; see the PR for the device test |
+
 ### 0.9.2: notification sound picker, smooth Linux slide
 
 | Change | Where | Verified |
