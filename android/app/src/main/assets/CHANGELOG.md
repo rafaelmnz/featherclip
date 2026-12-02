@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Android 17: Copy one-time codes works again. Android 17 now holds back text messages with a code from apps for hours, so FeatherClip reads the code from your messaging app's notification instead (needs Settings › Background capture). This also catches codes in RCS chats.
+- Android 17: Copy one-time codes works again. Android 17 holds back text messages with a code for hours from apps built for it, so codes never reached FeatherClip; now they're copied the moment the text arrives.
 
 ## 0.9.2
 
