@@ -1,6 +1,7 @@
 package app.featherclip
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Notification
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Handler
@@ -54,6 +55,7 @@ class CaptureService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (event.packageName == packageName) return
+        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) otpFromNotification(event)
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                 if (isCopyControl(event.source) || event.text.any(::isCopyLabel) ||
@@ -74,6 +76,13 @@ class CaptureService : AccessibilityService() {
                 }
             }
         }
+    }
+
+    /** Settings › Copy one-time codes: a new message notification from the default SMS app. */
+    private fun otpFromNotification(event: AccessibilityEvent) {
+        val text = OtpReceiver.notificationText(this, event.packageName, event.parcelableData as? Notification) ?: return
+        val app = applicationContext
+        Thread { OtpReceiver.handle(app, text, "notification") }.start()
     }
 
     private fun isCopyControl(node: AccessibilityNodeInfo?): Boolean {
