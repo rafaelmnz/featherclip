@@ -14,13 +14,14 @@ import android.provider.Telephony
  * Two routes lead here:
  * - this receiver. Android 17 holds back SMS_RECEIVED for texts with a one-time code for
  *   about three hours from apps targeting SDK 37 (compat change FILTER_GENERIC_OTP), unless
- *   the app is the default SMS app or a few other exempt kinds. So on Android 17 this only
- *   works for older phones' behaviour, and texts older than [MAX_AGE_MS] are ignored rather
- *   than copying a long-expired code when the held-back broadcast finally arrives;
+ *   the app is the default SMS app or a few other exempt kinds. That is why the app targets
+ *   SDK 36. Texts older than [MAX_AGE_MS] are ignored, so a held-back broadcast never copies
+ *   a long-expired code;
  * - the default SMS app's new-message notification, seen by [CaptureService] (Settings ›
- *   Background capture). This is the route that works on Android 17, and it also covers RCS
- *   chats, which never send SMS_RECEIVED.
- * The same code arriving by both routes is copied once.
+ *   Background capture). This also covers RCS chats, which never send SMS_RECEIVED, when
+ *   Android doesn't redact the code from the notification.
+ * The same code arriving by both routes is copied once. Log lines name the step only, never
+ * the message or the code.
  */
 class OtpReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -29,7 +30,10 @@ class OtpReceiver : BroadcastReceiver() {
         val text = messages.joinToString("") { it.displayMessageBody ?: "" }
         if (text.isBlank()) return
         val sent = messages.maxOfOrNull { it.timestampMillis } ?: 0L
-        if (sent > 0 && System.currentTimeMillis() - sent > MAX_AGE_MS) return
+        if (sent > 0 && System.currentTimeMillis() - sent > MAX_AGE_MS) {
+            log("sms: older than 10 minutes, ignored")
+            return
+        }
         val done = goAsync()
         val app = context.applicationContext
         Thread {
@@ -54,21 +58,33 @@ class OtpReceiver : BroadcastReceiver() {
             try {
                 FeatherApp.start(context)
                 // Every code has a digit; skip the engine for messages without one.
-                if (text.none { it.isDigit() }) return
+                if (text.none { it.isDigit() }) {
+                    log("$route: no digits")
+                    return
+                }
                 val code = Native.obj("smsCode", "text" to text).optString("code")
-                if (code.isEmpty() || code == "null") return
+                if (code.isEmpty() || code == "null") {
+                    log("$route: no code found, or the setting is off")
+                    return
+                }
                 val now = System.currentTimeMillis()
                 synchronized(lock) {
-                    if (code == lastCode && now - lastAt < DUPLICATE_WINDOW_MS) return
+                    if (code == lastCode && now - lastAt < DUPLICATE_WINDOW_MS) {
+                        log("$route: already copied")
+                        return
+                    }
                     lastCode = code
                     lastAt = now
                 }
                 Clipboard.writeText(context, code, sensitive = true)
                 PrivateClips.schedule(context)
-                android.util.Log.i("FeatherClip", "one-time code copied ($route)")
-            } catch (_: Throwable) {
+                log("one-time code copied ($route)")
+            } catch (error: Throwable) {
+                log("$route: failed (${error.javaClass.simpleName})")
             }
         }
+
+        private fun log(message: String) = android.util.Log.i("FeatherClip", "one-time codes: $message")
 
         /** The message text of a new-message notification from the default SMS app, if it is one. */
         fun notificationText(context: Context, packageName: CharSequence?, notification: Notification?): String? {
@@ -76,13 +92,13 @@ class OtpReceiver : BroadcastReceiver() {
             val sms = runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull() ?: return null
             if (packageName?.toString() != sms) return null
             if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
-            val extras = notification.extras ?: return null
+            val extras = notification.extras ?: return null.also { log("notification: no extras") }
             // MessagingStyle: the newest message; otherwise the big or plain text.
             @Suppress("DEPRECATION") // the typed overload needs API 33; minSdk is 31
             val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
             val newest = messages?.lastOrNull()?.let { (it as? android.os.Bundle)?.getCharSequence("text") }
             val text = newest ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT)
-            return text?.toString()?.takeIf { it.isNotBlank() }
+            return text?.toString()?.takeIf { it.isNotBlank() }.also { if (it == null) log("notification: no text") }
         }
     }
 }

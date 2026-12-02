@@ -19,7 +19,9 @@ android {
     defaultConfig {
         applicationId = "app.featherclip"
         minSdk = 31
-        targetSdk = 37
+        // 36, not 37: targeting 37 makes Android 17 hold back text messages with a one-time
+        // code for hours (FILTER_GENERIC_OTP), which breaks Settings › Copy one-time codes.
+        targetSdk = 36
         versionCode = 902
         versionName = "0.9.2"
         ndk { abiFilters += "arm64-v8a" }
