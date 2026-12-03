@@ -54,6 +54,7 @@ class CaptureService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (event.packageName == packageName) return
+        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) OtpReceiver.fromNotification(this, event)
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                 if (isCopyControl(event.source) || event.text.any(::isCopyLabel) ||
