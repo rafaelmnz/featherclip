@@ -13,6 +13,8 @@ const KEYWORDS: &[&str] = &[
 
 /// The one-time code in a text message, if it has one: 4 to 8 digits ("482913",
 /// "482-913", "482 913", "G-482913"), or 4 to 8 letters and digits mixed ("A7K2Q9").
+/// When the message holds several numbers (a notification's sender short code before the
+/// text, an amount, a phone number), the one closest to a word like "code" wins.
 pub fn one_time_code(message: &str) -> Option<String> {
     let lower = message.to_lowercase();
     if !KEYWORDS.iter().any(|keyword| lower.contains(keyword)) {
@@ -24,6 +26,7 @@ pub fn one_time_code(message: &str) -> Option<String> {
         .filter(|word| !word.is_empty())
         .collect();
     let digits = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_digit());
+    let mut candidates: Vec<(usize, String)> = Vec::new();
     let mut mixed = None;
     for (index, word) in words.iter().enumerate() {
         // "G-482913": the part after a one-letter prefix.
@@ -37,10 +40,12 @@ pub fn one_time_code(message: &str) -> Option<String> {
             && digits(second)
             && (6..=8).contains(&(first.len() + second.len()))
         {
-            return Some(format!("{first}{second}"));
+            candidates.push((index, format!("{first}{second}")));
+            continue;
         }
         if digits(word) && (4..=8).contains(&word.len()) {
-            return Some(word.to_owned());
+            candidates.push((index, word.to_owned()));
+            continue;
         }
         // "482 913"
         if digits(word)
@@ -49,7 +54,8 @@ pub fn one_time_code(message: &str) -> Option<String> {
             && digits(next)
             && next.len() == 3
         {
-            return Some(format!("{word}{next}"));
+            candidates.push((index, format!("{word}{next}")));
+            continue;
         }
         let letters_and_digits = word.chars().all(|c| c.is_ascii_alphanumeric())
             && word.chars().any(|c| c.is_ascii_digit())
@@ -59,7 +65,26 @@ pub fn one_time_code(message: &str) -> Option<String> {
             mixed = Some(word.to_owned());
         }
     }
-    mixed
+    if candidates.len() <= 1 {
+        return candidates.pop().map(|(_, code)| code).or(mixed);
+    }
+    // Several numbers: the one nearest a keyword word; the first one on a tie.
+    let keyword_at: Vec<usize> = words
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| {
+            let word = word.to_lowercase();
+            KEYWORDS.iter().any(|keyword| !keyword.contains(' ') && word.contains(keyword))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if keyword_at.is_empty() {
+        return candidates.into_iter().next().map(|(_, code)| code);
+    }
+    candidates
+        .into_iter()
+        .min_by_key(|(index, _)| keyword_at.iter().map(|at| at.abs_diff(*index)).min().unwrap_or(usize::MAX))
+        .map(|(_, code)| code)
 }
 
 #[cfg(test)]
@@ -79,6 +104,11 @@ mod tests {
             ("See you at 7pm, bring 3 chairs", None),
             ("Your parcel 123456 is on its way", None),
             ("Your login code is ready in the app", None),
+            // A notification: the sender's short code comes before the message.
+            ("743632 279524 is your QGenda verification code", Some("279524")),
+            ("743632: 279524 is your QGenda verification code", Some("279524")),
+            ("Your code is 4829. Questions? Call 18005551234", Some("4829")),
+            ("Pay $1250 with code 77120345", Some("77120345")),
         ];
         for (message, expected) in cases {
             assert_eq!(one_time_code(message).as_deref(), expected, "{message}");
