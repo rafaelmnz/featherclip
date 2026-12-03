@@ -59,9 +59,10 @@ class OtpReceiver : BroadcastReceiver() {
             val sms = runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull()
             if (pkg != sms && pkg !in MESSAGING_APPS) return
             // The first entry is the title (the sender, often a short code like "743632"): skip it.
-            val parts = event.text
-            val text = (if (parts.size >= 2) parts.drop(1) else parts).joinToString(" ")
-            if (text.isBlank() || text.none { it.isDigit() }) return
+            // When several texts are bundled, the newest is last, so read the last one with a digit.
+            val parts = event.text.map { it?.toString().orEmpty() }
+            val body = if (parts.size >= 2) parts.drop(1) else parts
+            val text = body.lastOrNull { part -> part.any { it.isDigit() } } ?: return
             val app = context.applicationContext
             Thread { handle(app, text, "notification") }.start()
         }
