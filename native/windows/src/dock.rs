@@ -6,9 +6,10 @@ use featherclip_desktop::{HistoryWindow, dock::HistoryInput};
 use slint::{
     CloseRequestResponse, ComponentHandle, PhysicalPosition, PhysicalSize, Timer, TimerMode,
     winit_030::{
-        EventResult, WinitWindowAccessor,
+        CustomApplicationHandler, EventResult, WinitWindowAccessor,
         winit::{
-            event::WindowEvent,
+            event::{StartCause, WindowEvent},
+            event_loop::{ActiveEventLoop, DeviceEvents},
             platform::windows::{CornerPreference, WindowAttributesExtWindows},
             window::WindowLevel,
         },
@@ -88,6 +89,7 @@ impl HistoryDock {
                     .with_corner_preference(CornerPreference::DoNotRound)
                     .with_visible(false),
             })
+            .with_winit_custom_application_handler(NoRawInput)
             .select()?;
         Ok(Rc::new(Self {
             creating,
@@ -349,6 +351,22 @@ impl HistoryDock {
             dismiss();
             CloseRequestResponse::KeepWindowShown
         });
+    }
+}
+
+/// winit registers FeatherClip for raw keyboard and mouse input when its event loop starts.
+/// While a window of a process with that registration is in front, Windows calls no
+/// low-level keyboard hook at all (FeatherClip's own included), so a second Win+V reached the
+/// focused history (typing "v" in the search) instead of closing it. Slint reads no raw
+/// input (device events), so the registration is dropped as soon as the loop runs.
+struct NoRawInput;
+
+impl CustomApplicationHandler for NoRawInput {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) -> EventResult {
+        if cause == StartCause::Init {
+            event_loop.listen_device_events(DeviceEvents::Never);
+        }
+        EventResult::Propagate
     }
 }
 
