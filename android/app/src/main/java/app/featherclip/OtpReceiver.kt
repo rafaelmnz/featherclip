@@ -63,7 +63,11 @@ class OtpReceiver : BroadcastReceiver() {
             // code is never copied again when a new message without a code arrives.
             val parts = event.text.map { it?.toString().orEmpty() }
             val body = if (parts.size >= 2) parts.drop(1) else parts
-            val text = body.lastOrNull()?.takeIf { part -> part.any { it.isDigit() } } ?: return
+            val text = body.lastOrNull()?.takeIf { part -> part.any { it.isDigit() } }
+            if (text == null) {
+                if (body.any { part -> part.any { it.isDigit() } }) log("notification: newest of ${parts.size} entries has no digits")
+                return
+            }
             val app = context.applicationContext
             Thread { handle(app, text, "notification") }.start()
         }
