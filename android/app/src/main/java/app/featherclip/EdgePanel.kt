@@ -1,8 +1,6 @@
 package app.featherclip
 
 import android.app.PendingIntent
-import android.appwidget.AppWidgetManager
-import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -17,11 +15,7 @@ import app.featherclip.ui.ClipItem
 import org.json.JSONObject
 
 /**
- * Samsung Edge panel and the home screen widget: the latest clips, tap one to copy it.
- *
- * The Edge panel only shows on regular Galaxy phones: on foldables and tablets One UI Home
- * keeps a fixed list of 13 panels (resource edge_panels_tablet_allow) and drops every other
- * one. The widget, with the same list, works everywhere, the Fold's cover screen included.
+ * Samsung Edge panel (Galaxy phones and foldables): the latest clips, tap one to copy it.
  *
  * Samsung no longer publishes its Edge (Look) SDK, so this talks to the panel service
  * directly: the service finds [EdgePanelProvider] through its manifest meta-data, and views
@@ -33,8 +27,8 @@ object EdgePanel {
     private const val DISPLAY_POLICY_GENERAL = 1
     private const val CATEGORY_GLOBAL = 1
     private const val LIMIT = 40
-    private const val IMAGES = 4
-    private const val THUMB_WIDTH = 240
+    private const val IMAGES = 8
+    private const val THUMB_WIDTH = 360
 
     const val ACTION_COPY = "app.featherclip.EDGE_COPY"
     const val EXTRA_ID = "id"
@@ -65,23 +59,14 @@ object EdgePanel {
     }
 
     fun updateAll(context: Context) {
-        updateWidgets(context)
         val ids = ids(context)
         if (ids.isEmpty()) return
         update(context, ids)
     }
 
-    fun updateWidgets(context: Context, ids: IntArray? = null) {
-        val widgets = AppWidgetManager.getInstance(context) ?: return
-        val all = ids ?: runCatching { widgets.getAppWidgetIds(ComponentName(context, ClipsWidget::class.java)) }.getOrNull()
-        if (all == null || all.isEmpty()) return
-        val views = views(context, widget = true)
-        for (id in all) runCatching { widgets.updateAppWidget(id, views) }
-    }
-
     fun update(context: Context, ids: IntArray) {
         val manager = manager(context) ?: return
-        val views = views(context, widget = false)
+        val views = views(context)
         val method = runCatching {
             manager.javaClass.getMethod(
                 "updateCocktail", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
@@ -100,12 +85,10 @@ object EdgePanel {
             .take(LIMIT)
     }.getOrDefault(emptyList())
 
-    private fun views(context: Context, widget: Boolean): RemoteViews {
+    private fun views(context: Context): RemoteViews {
         val pkg = context.packageName
         val root = RemoteViews(pkg, R.layout.edge_panel)
         val clips = clips()
-        // The Edge panel draws its own background; a widget needs one.
-        if (widget) root.setInt(R.id.edge_root, "setBackgroundResource", R.drawable.widget_background)
 
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -172,11 +155,11 @@ object EdgePanel {
         while (bounds.outWidth / (sample * 2) >= THUMB_WIDTH) sample *= 2
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
             ?: return null
-        // Small enough that four of them fit in one update (binder transactions are capped at 1 MB).
+        // Small enough that eight of them fit in one panel update (binder transactions are capped).
         // Tall images are cropped to their middle, so a screenshot doesn't fill the whole panel.
         val width = minOf(THUMB_WIDTH, bitmap.width)
         val scaled = Bitmap.createScaledBitmap(bitmap, width, (bitmap.height.toLong() * width / bitmap.width).toInt().coerceAtLeast(1), true)
-        val height = minOf(scaled.height, width * 2 / 3)
+        val height = minOf(scaled.height, width * 3 / 4)
         if (scaled.height > height) Bitmap.createBitmap(scaled, 0, (scaled.height - height) / 2, width, height) else scaled
     }.getOrNull()
 
@@ -213,21 +196,6 @@ class EdgePanelProvider : BroadcastReceiver() {
             try {
                 FeatherApp.start(context)
                 EdgePanel.update(context, ids)
-            } finally {
-                result.finish()
-            }
-        }.start()
-    }
-}
-
-/** Home screen widget with the same list as the Edge panel. */
-class ClipsWidget : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        val result = goAsync()
-        Thread {
-            try {
-                FeatherApp.start(context)
-                EdgePanel.updateWidgets(context, ids)
             } finally {
                 result.finish()
             }
