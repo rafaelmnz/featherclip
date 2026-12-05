@@ -5,4 +5,5 @@
     <color name="edge_text">#E3E3E3</color>
     <color name="edge_muted">#A8ABB0</color>
     <color name="edge_accent">#A8C7FA</color>
+    <color name="widget_background">#FF1E1F20</color>
 </resources>

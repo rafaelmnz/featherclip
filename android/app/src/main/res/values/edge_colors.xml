@@ -6,4 +6,5 @@
     <color name="edge_text">#1F1F1F</color>
     <color name="edge_muted">#5F6368</color>
     <color name="edge_accent">#0B57D0</color>
+    <color name="widget_background">#FFF3F6FB</color>
 </resources>
