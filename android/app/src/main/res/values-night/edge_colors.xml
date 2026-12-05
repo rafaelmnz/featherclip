@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="edge_card">#F22A2A2D</color>
+    <color name="edge_card_pressed">#FF3A3F47</color>
+    <color name="edge_text">#E3E3E3</color>
+    <color name="edge_muted">#A8ABB0</color>
+    <color name="edge_accent">#A8C7FA</color>
+</resources>

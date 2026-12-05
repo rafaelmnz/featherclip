@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Samsung Edge panel (EdgePanel.kt). The panel sits on One UI's own blurred background. -->
+<resources>
+    <color name="edge_card">#F2FFFFFF</color>
+    <color name="edge_card_pressed">#FFE8EEF7</color>
+    <color name="edge_text">#1F1F1F</color>
+    <color name="edge_muted">#5F6368</color>
+    <color name="edge_accent">#0B57D0</color>
+</resources>

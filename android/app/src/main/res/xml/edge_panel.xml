@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Samsung Edge panel description, read by the panel service (see EdgePanel.kt). -->
+<cocktail-provider
+    label="@string/edge_label"
+    description="@string/edge_description"
+    previewImage="@drawable/edge_preview"
+    permitVisibilityChanged="true"
+    cocktailWidth="550"
+    launchOnClick="app.featherclip.MainActivity" />

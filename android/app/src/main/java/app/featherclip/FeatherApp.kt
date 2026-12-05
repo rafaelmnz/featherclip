@@ -70,6 +70,7 @@ class FeatherApp : Application() {
                     }
                     "changed" -> {
                         FeatherService.refresh(context)
+                        EdgePanel.refresh(context)
                         Ocr.wake()
                         PrivateClips.schedule(context)
                     }

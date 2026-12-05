@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shown in Settings › Edge panels before the panel is turned on. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="200dp"
+    android:height="300dp">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#FFF3F6FB" />
+            <corners android:radius="20dp" />
+        </shape>
+    </item>
+    <item android:left="14dp" android:top="14dp" android:width="22dp" android:height="22dp" android:drawable="@drawable/edge_preview_logo" />
+    <item android:left="12dp" android:right="12dp" android:top="50dp" android:height="56dp">
+        <shape><solid android:color="#FFFFFFFF" /><corners android:radius="12dp" /></shape>
+    </item>
+    <item android:left="12dp" android:right="12dp" android:top="114dp" android:height="40dp">
+        <shape><solid android:color="#FFFFFFFF" /><corners android:radius="12dp" /></shape>
+    </item>
+    <item android:left="12dp" android:right="12dp" android:top="162dp" android:height="80dp">
+        <shape><solid android:color="#FFD9E4F5" /><corners android:radius="12dp" /></shape>
+    </item>
+    <item android:left="12dp" android:right="12dp" android:top="250dp" android:height="40dp">
+        <shape><solid android:color="#FFFFFFFF" /><corners android:radius="12dp" /></shape>
+    </item>
+</layer-list>
