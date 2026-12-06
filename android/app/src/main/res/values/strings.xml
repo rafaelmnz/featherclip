@@ -2,4 +2,6 @@
 <resources>
     <string name="capture_summary">Records what you copy in other apps so it syncs to your devices.</string>
     <string name="capture_description">FeatherClip only reacts when you copy or cut something: a Copy button, the system \"Copied\" confirmation or Ctrl+C. It then reads the clipboard once, saves the clip to your history and syncs it, encrypted, to your paired FeatherClip devices. It does not read screen content, typed text or passwords, and it never sends anything anywhere else.</string>
+    <string name="edge_label">FeatherClip</string>
+    <string name="edge_description">Your clipboard history. Tap a clip to copy it.</string>
 </resources>

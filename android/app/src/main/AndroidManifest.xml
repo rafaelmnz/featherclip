@@ -105,6 +105,27 @@
                 android:resource="@xml/capture_service" />
         </service>
 
+        <!-- Samsung Edge panel: the latest clips, tap to copy (EdgePanel.kt). The panel service
+             finds it by the meta-data below; elsewhere it is never called. -->
+        <receiver
+            android:name=".EdgePanelProvider"
+            android:exported="true"
+            android:label="FeatherClip">
+            <intent-filter>
+                <action android:name="com.samsung.android.cocktail.action.COCKTAIL_UPDATE" />
+                <action android:name="com.samsung.android.cocktail.v2.action.COCKTAIL_UPDATE" />
+                <action android:name="com.samsung.android.cocktail.action.COCKTAIL_ENABLED" />
+                <action android:name="com.samsung.android.cocktail.action.COCKTAIL_VISIBILITY_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="com.samsung.android.cocktail.provider"
+                android:resource="@xml/edge_panel" />
+        </receiver>
+
+        <receiver
+            android:name=".EdgePanelActions"
+            android:exported="false" />
+
         <receiver
             android:name=".BootReceiver"
             android:exported="false">
@@ -113,6 +134,10 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <meta-data
+            android:name="com.samsung.android.cocktail.mode"
+            android:value="edge_single_plus" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
