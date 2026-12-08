@@ -52,7 +52,12 @@ pub fn get_as(
                     .find(|(header, _)| header.eq_ignore_ascii_case("location"))?
                     .1
                     .trim();
-                url = url.join(location).ok()?;
+                let next = url.join(location).ok()?;
+                // Never from HTTPS down to plain HTTP.
+                if url.scheme() == "https" && next.scheme() != "https" {
+                    return None;
+                }
+                url = next;
             }
             _ => return None,
         }
@@ -117,6 +122,15 @@ impl Write for TimedSocket {
     }
 }
 
+/// Single-label names ("router", "nas") and local-only suffixes.
+fn local_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    !host.contains('.')
+        || [".local", ".lan", ".home", ".internal", ".intranet", ".corp", ".localhost", ".home.arpa"]
+            .iter()
+            .any(|suffix| host.ends_with(suffix))
+}
+
 fn download(
     url: &Url,
     limit: usize,
@@ -138,6 +152,9 @@ fn download(
         return None;
     }
     let address = match url.host()? {
+        // Names that only exist on a local network are not even looked up: the lookup
+        // itself (mDNS, the router's DNS) would announce the address.
+        Host::Domain(host) if local_name(host) => return None,
         Host::Domain(host) => (host, port)
             .to_socket_addrs()
             .ok()?
@@ -226,7 +243,14 @@ pub fn public_ip(ip: IpAddr) -> bool {
                 && a < 224
                 && !matches!(
                     (a, b, c),
-                    (100, 64..=127, _) | (192, 0, 0) | (192, 88, 99) | (198, 18..=19, _)
+                    (100, 64..=127, _)
+                        | (192, 0, 0)
+                        | (192, 88, 99)
+                        | (198, 18..=19, _)
+                        // AS112 and AMT anycast (RFC 7534, 7535, 7450).
+                        | (192, 31, 196)
+                        | (192, 52, 193)
+                        | (192, 175, 48)
                 )
         }
         IpAddr::V6(ip) => {
@@ -235,7 +259,34 @@ pub fn public_ip(ip: IpAddr) -> bool {
                 && a != 0x2002
                 && a != 0x3fff
                 && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
+                // AS112 for IPv6 (RFC 7534).
+                && !(a == 0x2620 && b == 0x4f && ip.segments()[2] == 0x8000)
         }
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn special_purpose_ranges_are_not_public() {
+        for ip in ["192.31.196.1", "192.52.193.9", "192.175.48.6", "2620:4f:8000::1", "100.64.0.1", "::ffff:10.0.0.1"] {
+            assert!(!public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["93.184.216.34", "2606:4700::1111"] {
+            assert!(public_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn local_names_are_never_looked_up() {
+        for host in ["router", "nas.local", "printer.lan", "fritz.box.home.arpa", "intranet.corp", "LOCALHOST", "a.local."] {
+            assert!(local_name(host), "{host}");
+        }
+        for host in ["example.com", "github.com", "news.bbc.co.uk", "localdomain.org"] {
+            assert!(!local_name(host), "{host}");
+        }
+    }
+}

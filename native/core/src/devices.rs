@@ -1264,32 +1264,37 @@ impl Drop for Devices {
     }
 }
 
-/// Connects to whichever address answers first (the first one gets a short head start).
+/// Connects to whichever address answers first. The first one gets a short head start,
+/// and the others are only tried (each on its own thread) when it hasn't answered by then.
 fn connect_any(candidates: &[SocketAddr]) -> Result<(TcpStream, SocketAddr)> {
     let (results, received) = mpsc::channel();
-    // Set once one address answers: the others that have not started yet stay quiet.
-    let done = Arc::new(AtomicBool::new(false));
-    for (index, address) in candidates.iter().copied().enumerate() {
+    let spawn = |address: SocketAddr| -> Result<()> {
         let results = results.clone();
-        let done = done.clone();
         thread::Builder::new().name("device-connect".into()).spawn(move || {
-            if index > 0 {
-                thread::sleep(Duration::from_millis(150));
-                if done.load(Ordering::Relaxed) {
-                    return;
-                }
-            }
             let _ = results.send(TcpStream::connect_timeout(&address, DIRECT_TIMEOUT).map(|stream| (stream, address)));
         })?;
+        Ok(())
+    };
+    let Some((&first, rest)) = candidates.split_first() else {
+        return Err("No address for this device".into());
+    };
+    spawn(first)?;
+    let mut last = None;
+    match received.recv_timeout(Duration::from_millis(150)) {
+        Ok(Ok(connected)) => return Ok(connected),
+        Ok(Err(error)) => last = Some(error),
+        Err(_) => {}
+    }
+    for &address in rest {
+        spawn(address)?;
     }
     drop(results);
-    let mut last = None;
-    for result in received {
+    let mut pending = candidates.len() - usize::from(last.is_some());
+    while pending > 0 {
+        let Ok(result) = received.recv() else { break };
+        pending -= 1;
         match result {
-            Ok(connected) => {
-                done.store(true, Ordering::Relaxed);
-                return Ok(connected);
-            }
+            Ok(connected) => return Ok(connected),
             Err(error) => last = Some(error),
         }
     }
@@ -1301,6 +1306,9 @@ fn listen_tcp(port: u16) -> Result<TcpListener> {
     let dual_stack = (|| {
         let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
         socket.set_only_v6(false)?;
+        // On Unix this only allows a quick restart. On Windows SO_REUSEADDR would let
+        // another program bind the same port and take the connections.
+        #[cfg(unix)]
         socket.set_reuse_address(true)?;
         socket.bind(&address.into())?;
         socket.listen(16)?;
@@ -1898,6 +1906,17 @@ fn welcome(
     let allowed = answered.recv_timeout(ALLOW_WAIT).unwrap_or(false);
     notify(Event::AskAllow(None));
     if !allowed {
+        // A refusal counts like a wrong code: a device asking again and again can't keep
+        // the question on screen, and the next try waits.
+        let mut window = hub.pairing.lock().unwrap();
+        window.failures += 1;
+        if window.failures >= MAX_FAILED_CODES {
+            drop(window);
+            hub.close_pairing();
+            notify(Event::PairingClosed);
+        } else {
+            window.retry_after = Some(Instant::now() + FAILED_CODE_PAUSE);
+        }
         return Err(format!("{name} was not allowed to pair").into());
     }
     // Connections through the internet endpoint come from this device itself.
@@ -1961,6 +1980,10 @@ fn accept(
     if hub.peer(&id).is_none() {
         return Err("Clipboard sender is not paired".into());
     }
+    // Noise IK's first message can be replayed by anyone who saw it, so the peer is
+    // only proven once its first encrypted frame decrypts: learn its address and mark
+    // it reachable after that, never from the handshake alone.
+    let kind = String::from_utf8(channel.receive(8)?)?;
     let internet = hub.via_relay(address);
     if !internet {
         hub.learn_address(remote, address, None);
@@ -1968,7 +1991,6 @@ fn accept(
     hub.record(&id, true, internet);
     // The peer is reachable: deliver anything waiting for it.
     hub.kick(&id);
-    let kind = String::from_utf8(channel.receive(8)?)?;
     match kind.as_str() {
         "hello" => {
             let hello: Hello = serde_json::from_slice(&channel.receive(MAX_HELLO_BYTES)?)?;
@@ -2171,6 +2193,7 @@ fn update_from_hello(shared: &Shared, remote: Key, hello: Hello, notify: &Notify
         updated.addresses.truncate(MAX_ADDRESSES);
         let changed = updated.identity.name != current.identity.name
             || updated.internet != current.internet
+            || updated.address != current.address
             || updated.addresses != current.addresses;
         if !changed {
             return Ok(());

@@ -157,7 +157,9 @@ fn keyword_positions(message: &str, words: &[Word<'_>]) -> Vec<usize> {
         }
         positions.push(index);
     }
-    let lower = message.to_lowercase();
+    // ASCII lowercase keeps every byte offset, so positions match the words' (the phrases
+    // are ASCII; full lowercase can change lengths, e.g. "İ").
+    let lower = message.to_ascii_lowercase();
     for phrase in KEYWORD_PHRASES {
         for (at, _) in lower.match_indices(phrase) {
             let boundary = lower[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
@@ -188,6 +190,10 @@ fn looks_like_code_position(message: &str, words: &[Word<'_>], index: usize) -> 
     if before_solid.is_some_and(|c| CURRENCY.contains(&c)) || after == Some('%') || before == Some('+') || before == Some('*') {
         return false;
     }
+    // -1234: a negative number (a "G-" prefix has a letter before the dash).
+    if before == Some('-') && !before_two.is_some_and(char::is_alphanumeric) {
+        return false;
+    }
     if let Some(previous) = index.checked_sub(1).map(|i| words[i].text.to_lowercase()) {
         if NOT_CODE_AFTER.contains(&previous.as_str()) {
             return false;
@@ -206,12 +212,27 @@ fn looks_like_code_position(message: &str, words: &[Word<'_>], index: usize) -> 
     true
 }
 
-/// The code on a web-OTP last line: "@example.com #123456".
+/// The code on a web-OTP last line: "@example.com #123456", optionally followed by
+/// " @embedding-site.com" (WebOTP format: a host, a space, '#', the code).
 fn web_otp(message: &str) -> Option<String> {
+    let host = |value: &str| {
+        let labels: Vec<&str> = value.split('.').collect();
+        labels.len() >= 2
+            && labels.iter().all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+            })
+    };
     let last = message.trim_end().lines().next_back()?.trim();
-    let rest = last.strip_prefix('@')?;
-    let (_, code) = rest.split_once(" #")?;
-    let code = code.split_whitespace().next()?;
+    let mut parts = last.split(' ');
+    let domain = parts.next()?.strip_prefix('@')?;
+    let code = parts.next()?.strip_prefix('#')?;
+    if !host(domain) || parts.clone().count() > 1 || !parts.all(|part| part.strip_prefix('@').is_some_and(host)) {
+        return None;
+    }
     let ok = (4..=10).contains(&code.len())
         && code.chars().all(|c| c.is_ascii_alphanumeric())
         && code.chars().any(|c| c.is_ascii_digit());
@@ -236,8 +257,8 @@ mod tests {
             ("Your parcel 123456 is on its way", None),
             ("Your login code is ready in the app", None),
             // A notification: the sender's short code comes before the message.
-            ("743632 279524 is your QGenda verification code", Some("279524")),
-            ("743632: 279524 is your QGenda verification code", Some("279524")),
+            ("735190 284613 is your Acme verification code", Some("284613")),
+            ("735190: 284613 is your Acme verification code", Some("284613")),
             ("Your code is 4829. Questions? Call 18005551234", Some("4829")),
             ("Pay $1250 with code 77120345", Some("77120345")),
             // Other numbers in the message: amounts, dates, times, phone numbers, references.
@@ -263,6 +284,12 @@ mod tests {
             // Web OTP format (Chrome, Safari).
             ("Your OTP is: 123456.\n\n@www.example.com #123456", Some("123456")),
             ("Use 4410 to sign in.\n\n@example.com #A7K2Q9", Some("A7K2Q9")),
+            ("Your code is 5521\n\n@login.example.com #5521 @shop.example.org", Some("5521")),
+            // Not WebOTP lines: no host, or other text in between.
+            ("@bob #2026", None),
+            ("@user check #pr1234", None),
+            ("Your balance is -1234 after the payment code fee", None),
+            ("İstanbul: your sign in code 4417", Some("4417")),
         ];
         for (message, expected) in cases {
             assert_eq!(one_time_code(message).as_deref(), expected, "{message}");

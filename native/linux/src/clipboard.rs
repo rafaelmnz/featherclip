@@ -415,7 +415,14 @@ impl X11Selection {
         })
     }
 
+    /// `None` when the owner did not answer in time (asked twice, the second time with
+    /// more patience).
     fn offer_is_excluded(&self) -> Option<bool> {
+        self.ask_offer(Duration::from_millis(150))
+            .or_else(|| self.ask_offer(Duration::from_millis(500)))
+    }
+
+    fn ask_offer(&self, wait: Duration) -> Option<bool> {
         let window = self.connection.generate_id().ok()?;
         self.connection
             .create_window(
@@ -432,13 +439,13 @@ impl X11Selection {
                 &CreateWindowAux::default(),
             )
             .ok()?;
-        let excluded = self.request_offer(window);
+        let excluded = self.request_offer(window, wait);
         let _ = self.connection.destroy_window(window);
         let _ = self.connection.flush();
         excluded
     }
 
-    fn request_offer(&self, window: Window) -> Option<bool> {
+    fn request_offer(&self, window: Window, wait: Duration) -> Option<bool> {
         self.connection
             .convert_selection(
                 window,
@@ -449,7 +456,7 @@ impl X11Selection {
             )
             .ok()?;
         self.connection.flush().ok()?;
-        let deadline = Instant::now() + Duration::from_millis(150);
+        let deadline = Instant::now() + wait;
         while Instant::now() < deadline {
             match self.connection.poll_for_event().ok()? {
                 Some(Event::SelectionNotify(event)) if event.requestor == window => {
@@ -499,7 +506,10 @@ impl CaptureState {
         }
         self.last = Some(content);
         self.quiet = false;
-        Some(exclusion_hint() == Some(true))
+        // Fail closed: when the owner can't say whether it is a password, keep it as
+        // private text (hidden, not synced unless allowed, removed after a while)
+        // rather than as ordinary history.
+        Some(exclusion_hint() != Some(false))
     }
 }
 
@@ -513,7 +523,11 @@ fn offer_has_exclusion_hint(wayland: bool, x11: Option<&X11Selection>) -> Option
             return Some(types.contains(HISTORY_EXCLUSION_HINT));
         }
     }
-    x11.and_then(X11Selection::offer_is_excluded)
+    // With no way to ask at all, nothing can be known: record it as before.
+    match x11 {
+        Some(x11) => x11.offer_is_excluded(),
+        None => Some(false),
+    }
 }
 
 /// Polling cadence for sessions without reliable change notifications.
@@ -589,8 +603,10 @@ fn read_clipboard(
         if image.bytes.len() > MAX_IMAGE_BYTES || image.width == 0 || image.height == 0 {
             return Err("Clipboard image exceeds the 48 MiB limit".into());
         }
-        // Images marked private are not kept.
-        if capture.observe(clipboard_digest(Kind::Image, &image.bytes), exclusion_hint) != Some(false) {
+        // Images marked private are not kept. Password managers don't copy images, so
+        // an owner that can't answer doesn't make an image private.
+        let image_hint = || exclusion_hint().or(Some(false));
+        if capture.observe(clipboard_digest(Kind::Image, &image.bytes), image_hint) != Some(false) {
             return Ok(None);
         }
         return image_clip(image.width as u32, image.height as u32, &image.bytes, None)
@@ -746,7 +762,8 @@ mod tests {
             last: Some(full),
             quiet: true,
         };
-        assert_eq!(capture.observe(partial, || None), Some(false));
+        // New content whose owner can't answer is kept as private text (fail closed).
+        assert_eq!(capture.observe(partial, || None), Some(true));
     }
 
     #[test]

@@ -484,7 +484,8 @@ fun ClipActions(state: AppState, item: ClipItem, onDismiss: () -> Unit, onEdit: 
                         add(Triple("Copy", "copy") { state.copy(item) })
                         add(Triple("Cut", "cut") { state.cut(item) })
                         if (item.kind == "link") add(Triple("Open link", "link") { onOpen() })
-                        add(Triple("Edit", "edit") { onEdit() })
+                        // Private text is never shown in an editable field (keyboards learn from it).
+                        if (!item.private) add(Triple("Edit", "edit") { onEdit() })
                     }
                 }
                 add(Triple(if (item.pinned) "Unpin" else "Pin", "pin") { state.togglePin(item) })
@@ -556,7 +557,7 @@ fun DetailPane(state: AppState, item: ClipItem?, onEdit: (ClipItem) -> Unit, onO
                 T(age(item.savedAt, state.now), 12.5.sp, color = onContainer.copy(alpha = 0.75f))
             }
             IconBtn("pin", if (item.pinned) fc.primary else onContainer) { state.togglePin(item) }
-            if (item.kind != "image" && item.kind != "file") IconBtn("edit", onContainer) { onEdit(item) }
+            if (item.kind != "image" && item.kind != "file" && !item.private) IconBtn("edit", onContainer) { onEdit(item) }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (item.kind) {

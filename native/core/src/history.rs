@@ -160,7 +160,10 @@ impl Clip {
         let name = self.body.trim();
         let path = std::path::Path::new(name);
         match (path.file_stem().and_then(|stem| stem.to_str()), path.extension()) {
-            (Some(stem), Some(_)) if !stem.is_empty() && crate::files::valid_name(name) => format!("{stem}.png"),
+            (Some(stem), Some(_)) if !stem.is_empty() && crate::files::valid_name(name) => {
+                // Also safe on Windows: no `:` (alternate streams), reserved names, ….
+                crate::files::sanitize_name(&format!("{stem}.png"))
+            }
             _ => screenshot_name(saved_at),
         }
     }
@@ -328,7 +331,7 @@ const PRAGMAS: &str = "PRAGMA trusted_schema=OFF;
      PRAGMA journal_size_limit=8388608;
      PRAGMA synchronous=NORMAL;
      PRAGMA temp_store=MEMORY;
-     PRAGMA cache_size=-1024;
+     PRAGMA cache_size=-4096;
      PRAGMA foreign_keys=ON;";
 
 /// Search, OCR and preference tables; valid for every schema version.
@@ -472,10 +475,13 @@ impl Store {
         connection.execute_batch(SYNC)?;
         // 0.9.1: the history order has an index, so a page of the history reads only
         // its own rows (and not every image) instead of sorting the whole table.
+        // 0.9.3: the newest clip (checked on every capture) comes from its own index;
+        // without it every row was read, and saved_at sits after the image in each row.
         // Private text indexed by 0.9.0 (edited, or copied again as private) leaves
         // the search index; the history_updated trigger updates FTS.
         connection.execute_batch(
             "CREATE INDEX IF NOT EXISTS history_order ON history(favorite DESC,saved_at DESC,id DESC);
+             CREATE INDEX IF NOT EXISTS history_newest ON history(saved_at DESC,id DESC);
              UPDATE history SET search_text='' WHERE search_text<>''
                  AND uid IN (SELECT uid FROM private_clips);",
         )?;
@@ -667,18 +673,24 @@ impl Store {
 
     /// Adds a clip from the + button (images; files go through `files::add`).
     pub fn insert(&self, clip: &Clip) -> Result<bool> {
-        crate::sync::immediate(&self.connection, |c| Self::write(c, clip, Origin::Add))
+        // Validation and the fingerprint (which decodes an image) happen before the write
+        // lock is taken, so a large image doesn't hold up sync and the UI.
+        clip.validate()?;
+        let fingerprint = clip.fingerprint();
+        crate::sync::immediate(&self.connection, |c| Self::write(c, clip, &fingerprint, Origin::Add))
     }
 
     /// Records a clip seen on the clipboard. Copying an existing clip again moves
     /// it to the top on every device; clips FeatherClip itself just wrote to the
     /// clipboard (received from another device) are ignored.
     pub fn capture(&self, clip: &Clip) -> Result<bool> {
-        crate::sync::immediate(&self.connection, |c| Self::write(c, clip, Origin::Capture))
+        clip.validate()?;
+        let fingerprint = clip.fingerprint();
+        crate::sync::immediate(&self.connection, |c| Self::write(c, clip, &fingerprint, Origin::Capture))
     }
 
     pub fn set_auto_ocr(&mut self, enabled: bool) -> Result<()> {
-        let transaction = self.connection.transaction()?;
+        let transaction = self.connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         Self::write_value(&transaction, "auto-ocr", if enabled { "1" } else { "0" })?;
         if !enabled {
             transaction.execute("DELETE FROM image_ocr_jobs", [])?;
@@ -704,6 +716,7 @@ impl Store {
     pub fn image_for_ocr(path: &Path, job: i64) -> Result<Option<Vec<u8>>> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(std::time::Duration::from_secs(3))?;
+        connection.execute_batch("PRAGMA trusted_schema=OFF;")?;
         Ok(connection
             .query_row(
                 "SELECT h.image FROM image_ocr_jobs AS j JOIN history AS h ON h.id=j.image_id
@@ -715,7 +728,7 @@ impl Store {
     }
 
     pub fn finish_image_ocr(&mut self, job: i64, text: &str) -> Result<bool> {
-        let transaction = self.connection.transaction()?;
+        let transaction = self.connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let indexed = if text.is_empty() {
             false
         } else {
@@ -730,9 +743,8 @@ impl Store {
         Ok(indexed)
     }
 
-    fn write(connection: &Connection, clip: &Clip, origin: Origin) -> Result<bool> {
-        clip.validate()?;
-        let fingerprint = clip.fingerprint();
+    /// `clip` must be valid and `fingerprint` its fingerprint.
+    fn write(connection: &Connection, clip: &Clip, fingerprint: &blake3::Hash, origin: Origin) -> Result<bool> {
         let private = clip.private && clip.kind != Kind::File && clip.kind != Kind::Image;
         // Private text is never searchable: keep it out of the search index.
         let search_text = if private { "" } else { clip.search_text.as_str() };
@@ -767,13 +779,16 @@ impl Store {
             crate::sync::keep_local_private(connection, &uid)?;
             return Ok(true);
         }
-        let mut uid = clip_uid(clip.kind, &fingerprint);
+        let mut uid = clip_uid(clip.kind, fingerprint);
         let taken: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM history WHERE uid=?1)",
             [&uid[..]],
             |row| row.get(0),
         )?;
-        if taken {
+        // Private text gets a random id too: one derived from the text is an unkeyed
+        // hash of it (a short code is quickly recovered from it), and would stay in the
+        // deletion record after the text expires.
+        if taken || private {
             // An edited clip kept the id derived from its original content.
             getrandom::fill(&mut uid)?;
         }
@@ -823,6 +838,9 @@ impl Store {
         }
         let ids: Vec<i32> = expired.iter().map(|(id, _)| *id).collect();
         self.remove_where(&ids, None)?;
+        // secure_delete clears the database pages, but the write-ahead log still holds
+        // the text until it is checkpointed and reset.
+        let _ = self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(expired.into_iter().map(|(_, body)| body).collect())
     }
 
@@ -924,7 +942,9 @@ impl Store {
         Ok(self
             .connection
             .query_row(
-                "SELECT body FROM history WHERE id=?1 AND kind='link' AND hex(fingerprint)=?2",
+                // Never for private text: its address must not be fetched or shown.
+                "SELECT body FROM history WHERE id=?1 AND kind='link' AND hex(fingerprint)=?2
+                 AND NOT EXISTS(SELECT 1 FROM private_clips p WHERE p.uid=history.uid)",
                 params![id, fingerprint],
                 |row| row.get(0),
             )
@@ -1120,7 +1140,7 @@ impl Store {
         if values.is_empty() || self.preference("inherited-preferences", false) {
             return Ok(false);
         }
-        let transaction = self.connection.transaction()?;
+        let transaction = self.connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (key, value) in &values {
             Self::write_value(&transaction, key, value)?;
         }
@@ -1192,15 +1212,23 @@ impl Store {
             return Err("Backup exceeds the 128 MiB import limit".into());
         }
         let entries: Vec<Clip> = serde_json::from_reader(BufReader::new(file))?;
+        // Check and fingerprint every clip (images are decoded) before taking the lock.
+        let mut prepared = Vec::with_capacity(entries.len());
+        for mut clip in entries {
+            if clip.kind == Kind::File {
+                // Backups hold no file contents.
+                continue;
+            }
+            clip.file = None;
+            let clip = clip.normalize();
+            clip.validate()?;
+            let fingerprint = clip.fingerprint();
+            prepared.push((clip, fingerprint));
+        }
         crate::sync::immediate(&self.connection, |connection| {
             let mut added = 0;
-            for mut clip in entries {
-                if clip.kind == Kind::File {
-                    // Backups hold no file contents.
-                    continue;
-                }
-                clip.file = None;
-                added += usize::from(Self::write(connection, &clip.normalize(), Origin::Import)?);
+            for (clip, fingerprint) in &prepared {
+                added += usize::from(Self::write(connection, clip, fingerprint, Origin::Import)?);
             }
             Ok(added)
         })
@@ -1469,6 +1497,14 @@ mod tests {
         assert_eq!(count("SELECT count(*) FROM changes"), 0);
         assert_eq!(count("SELECT count(*) FROM tombstones WHERE local=1"), 2);
         assert_eq!(count("SELECT count(*) FROM tombstones WHERE local=0"), 0);
+        // Nothing derived from the text stays behind: no fingerprint, and a random id.
+        assert_eq!(count("SELECT count(*) FROM tombstones WHERE fingerprint<>zeroblob(32)"), 0);
+        for code in ["123456", "654321"] {
+            let derived = clip_uid(Kind::Text, &text_fingerprint(code));
+            let found: i64 = store.connection.query_row(
+                "SELECT count(*) FROM tombstones WHERE uid=?1", [&derived[..]], |row| row.get(0))?;
+            assert_eq!(found, 0, "{code}");
+        }
 
         // Received from a peer (local=2): the deletion syncs.
         store.capture(&Clip::text("from a peer".into()))?;
@@ -1533,6 +1569,22 @@ mod tests {
             .collect::<rusqlite::Result<_>>()?;
         let plan = plan.join("\n");
         assert!(plan.contains("history_order"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        Ok(())
+    }
+
+    /// The newest-clip check on every capture reads one index entry, not every row.
+    #[test]
+    fn newest_clip_uses_its_index() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("history.sqlite3"))?;
+        let plan: Vec<String> = store
+            .connection
+            .prepare("EXPLAIN QUERY PLAN SELECT id FROM history ORDER BY saved_at DESC,id DESC LIMIT 1")?
+            .query_map([], |row| row.get::<_, String>(3))?
+            .collect::<rusqlite::Result<_>>()?;
+        let plan = plan.join("\n");
+        assert!(plan.contains("history_newest"), "{plan}");
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
         Ok(())
     }

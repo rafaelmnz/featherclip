@@ -6,10 +6,12 @@ if [ -f "$HOME/Claude AI/env.sh" ]; then source "$HOME/Claude AI/env.sh"; fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}"
 cd "$root/native"
-cargo ndk -t arm64-v8a --platform 31 build --locked --release --lib -p featherclip-android
+cargo ndk -t arm64-v8a --platform 31 build --locked --release --lib -p featherclip-android \
+    --config "$("$root/tools/remap-paths.sh" "$root" aarch64-linux-android)"
 # Only FeatherClip's own library: copying every artifact once shipped stray iroh libraries.
 target="$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
 mkdir -p "$root/android/app/src/main/jniLibs/arm64-v8a"
+"$root/tools/check-path-leaks.sh" "$target/aarch64-linux-android/release/libfeatherclip.so"
 install -m 755 "$target/aarch64-linux-android/release/libfeatherclip.so" "$root/android/app/src/main/jniLibs/arm64-v8a/libfeatherclip.so"
 cp "$root/native/linux/CHANGELOG.md" "$root/android/app/src/main/assets/CHANGELOG.md"
 cd "$root/android"

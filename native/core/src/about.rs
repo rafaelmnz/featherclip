@@ -14,11 +14,11 @@ pub const SECURITY: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "One-time code",
-                "Scanning the QR code makes this device show a 6-character code that works once and expires after 30 seconds. Each attempt gets a new code, and repeated wrong codes close pairing.",
+                "Scanning the QR code makes this device show an 8-character code that expires after 30 seconds (a new one is a tap away). After a wrong code the next try waits 2 seconds, and 20 wrong codes (or refusals) close pairing.",
             ),
             (
                 "Code never sent",
-                "The code is checked with SPAKE2, a password-authenticated key exchange. It never crosses the network, and someone listening cannot test guesses offline.",
+                "The code is checked with SPAKE2, a password-authenticated key exchange, so it never crosses the network and the pairing exchange can't be used to test guesses offline.",
             ),
             (
                 "Device keys",
@@ -46,8 +46,8 @@ pub const SECURITY: &[(&str, &[(&str, &str)])] = &[
                 "When no network path reaches a paired device, FeatherClip connects through n0's public iroh relays, trying a direct path through the routers first. The relays see only device-derived endpoint ids, IP addresses and timing, never clips. Only paired devices are let through, the endpoint runs only while a device is out of direct reach, and Settings › Sync turns it off.",
             ),
             (
-                "No nearby discovery",
-                "FeatherClip never announces itself or answers searches on the network.",
+                "Nearby discovery only while pairing",
+                "While a device joins, it asks the local network for the device showing its code, and that device answers. Outside pairing, FeatherClip announces itself only through the private beacon.",
             ),
             (
                 "Limits",

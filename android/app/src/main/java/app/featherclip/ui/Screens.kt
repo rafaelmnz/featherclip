@@ -423,7 +423,7 @@ private fun SettingsPage(state: AppState) {
     )
     InfoBox(
         bold(
-            "Passwords and other text that apps mark as sensitive are never recorded. Files are only added with the " to false,
+            "Passwords and other text that apps mark as sensitive are kept as private text: hidden, never searchable, removed after the time you choose and synced only if you allow it. Files are only added with the " to false,
             "+" to true, " button." to false,
         ),
     )
@@ -478,7 +478,8 @@ private fun SettingsPage(state: AppState) {
                 T(
                     "FeatherClip only reacts to copy actions: Copy and Cut buttons, the \"Copied\" message and Ctrl+C or Ctrl+X. " +
                         "It then reads the clipboard once, the same way it does when you open the app. It does not read screen " +
-                        "contents, keystrokes or notifications, and nothing leaves your devices: clips go only to your paired devices, end-to-end encrypted.",
+                        "contents, and it looks at keys only to notice Ctrl+C and Ctrl+X. With Copy one-time codes on, it reads new message " +
+                        "notifications from your messaging app to find codes. Nothing leaves your devices: clips go only to your paired devices, end-to-end encrypted.",
                     14.sp, color = fc.muted, lineHeight = 20.sp,
                 )
             },

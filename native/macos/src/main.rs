@@ -385,7 +385,7 @@ impl Platform for MacOs {
     }
 
     fn open_path(path: &Path) -> history::Result<()> {
-        let mut child = std::process::Command::new("/usr/bin/open").arg(path).spawn()?;
+        let mut child = std::process::Command::new("/usr/bin/open").arg("--").arg(path).spawn()?;
         std::thread::spawn(move || {
             let _ = child.wait();
         });

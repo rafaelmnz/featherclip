@@ -72,7 +72,14 @@ fn is_sensitive(url: &Url) -> bool {
         "verify",
         "confirm",
         "activate",
-        "unsubscribe",
+        "unsub",
+        "logout",
+        "signout",
+        "sign-out",
+        "revoke",
+        "approve",
+        "decline",
+        "delete",
         "magic",
         "invite",
         "login",
@@ -86,9 +93,17 @@ fn is_sensitive(url: &Url) -> bool {
     ];
     let lower = |value: &str| value.to_ascii_lowercase();
     let parameter_is_secret = |name: &str| PARAMETERS.iter().any(|word| lower(name).contains(word));
+    // Long opaque values are usually embedded tokens (JWTs have dots; some are
+    // percent-encoded).
+    let opaque = |value: &str| {
+        value.len() >= 32
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'%' | b'~' | b'='))
+    };
     if url
         .query_pairs()
-        .any(|(name, _)| parameter_is_secret(&name))
+        .any(|(name, value)| parameter_is_secret(&name) || opaque(&value))
     {
         return true;
     }
@@ -106,10 +121,7 @@ fn is_sensitive(url: &Url) -> bool {
             let segment = lower(segment);
             PATHS.iter().any(|word| segment.contains(word))
                 // Long opaque segments are usually embedded tokens.
-                || (segment.len() >= 32
-                    && segment
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+                || opaque(&segment)
         })
     })
 }
@@ -126,6 +138,27 @@ static LINK_ICON_SELECTOR: LazyLock<Selector> = LazyLock::new(|| {
 });
 
 fn page_metadata(page: &str) -> (String, String, Option<String>) {
+    // Titles, descriptions and images live in <head>: parse only that when the page has
+    // one with a title (pages can be 2 MiB; their head is a few KiB).
+    if let Some(end) = head_end(page) {
+        let head = page_metadata_of(&page[..end]);
+        if !head.0.is_empty() {
+            return head;
+        }
+    }
+    page_metadata_of(page)
+}
+
+/// Where `</head>` ends, if it does.
+fn head_end(page: &str) -> Option<usize> {
+    let bytes = &page.as_bytes()[..page.len().min(512 * 1024)];
+    bytes
+        .windows(7)
+        .position(|window| window.eq_ignore_ascii_case(b"</head>"))
+        .map(|index| index + 7)
+}
+
+fn page_metadata_of(page: &str) -> (String, String, Option<String>) {
     let document = Html::parse_document(page);
     let mut meta = HashMap::new();
     for entry in document.select(&META_SELECTOR) {
@@ -176,13 +209,25 @@ fn page_metadata(page: &str) -> (String, String, Option<String>) {
 }
 
 fn compact(value: &str, limit: usize) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(limit)
-        .collect()
+    let mut out = String::new();
+    let mut count = 0;
+    for word in value.split_whitespace() {
+        if count > 0 {
+            if count >= limit {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+        }
+        for character in word.chars() {
+            if count >= limit {
+                return out;
+            }
+            out.push(character);
+            count += 1;
+        }
+    }
+    out
 }
 
 fn thumbnail(bytes: &[u8]) -> Option<RgbaImage> {
@@ -228,6 +273,18 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_head_and_falls_back_to_the_body() {
+        let body = "<p>filler</p>".repeat(10_000);
+        let page = format!("<html><HEAD><title>From head</title></HEAD><body><h1>Body</h1>{body}</body></html>");
+        assert_eq!(page_metadata(&page).0, "From head");
+        let page = format!("<html><head><meta charset=utf-8></head><body><h1>Body title</h1>{body}</body></html>");
+        assert_eq!(page_metadata(&page).0, "Body title");
+        assert_eq!(compact("  a  b\n c ", 3), "a b");
+        assert_eq!(compact("ab cd", 3), "ab ");
+        assert_eq!(compact("héllo wörld", 20), "héllo wörld");
+    }
+
+    #[test]
     fn skips_links_that_carry_secrets_or_actions() {
         for link in [
             "https://example.com/reset?token=abc",
@@ -236,12 +293,17 @@ mod tests {
             "https://example.com/u/unsubscribe",
             "https://example.com/#access_token=abc",
             "https://example.com/d/0123456789abcdef0123456789abcdef01",
+            "https://example.com/account/logout",
+            "https://example.com/sessions/42/revoke",
+            "https://example.com/l?t=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl",
+            "https://example.com/e/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl",
         ] {
             assert!(is_sensitive(&Url::parse(link).unwrap()), "{link}");
         }
         for link in [
             "https://example.com/articles/rust-2024",
             "https://example.com/search?q=clipboard",
+            "https://example.com/watch?v=dQw4w9WgXcQ&t=42",
             "https://example.com/page#section-2",
         ] {
             assert!(!is_sensitive(&Url::parse(link).unwrap()), "{link}");

@@ -151,8 +151,9 @@ unsafe extern "C-unwind" fn callback(
     event: NonNull<CGEvent>,
     user_info: *mut c_void,
 ) -> *mut CGEvent {
-    // SAFETY: user_info is the leaked Arc<Shared> from run_tap.
-    let shared = unsafe { &*(user_info as *const Shared) };
+    // SAFETY: user_info is the leaked Arc<Shared> from run_tap. ManuallyDrop keeps that
+    // reference: the tap still owns it after this call.
+    let shared = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(user_info as *const Shared) });
     let pass = event.as_ptr();
     if kind == CGEventType::TapDisabledByTimeout || kind == CGEventType::TapDisabledByUserInput {
         let tap = shared.tap.load(Ordering::Relaxed);
@@ -168,7 +169,7 @@ unsafe extern "C-unwind" fn callback(
     let key = CGEvent::integer_value_field(Some(event_ref), CGEventField::KeyboardEventKeycode) as CGKeyCode;
     let flags = CGEvent::flags(Some(event_ref)).bits() & MODIFIERS;
     let repeat = CGEvent::integer_value_field(Some(event_ref), CGEventField::KeyboardEventAutorepeat) != 0;
-    let decision = decide(shared, kind, key, flags, repeat);
+    let decision = decide(&shared, kind, key, flags, repeat);
     if key == KEY_V || kind == CGEventType::FlagsChanged {
         crate::debug!("tap type {} key {key} flags {flags:#x} repeat {repeat} -> {decision:?}", kind.0);
     }
@@ -195,7 +196,7 @@ enum Decision {
     Paste,
 }
 
-fn decide(shared: &Shared, kind: CGEventType, key: CGKeyCode, flags: u64, repeat: bool) -> Decision {
+fn decide(shared: &Arc<Shared>, kind: CGEventType, key: CGKeyCode, flags: u64, repeat: bool) -> Decision {
     let mut hold = shared.hold.lock().unwrap_or_else(|error| error.into_inner());
     if kind == CGEventType::KeyDown {
         let combo = *shared.combo.lock().unwrap_or_else(|error| error.into_inner());
@@ -219,12 +220,9 @@ fn decide(shared: &Shared, kind: CGEventType, key: CGKeyCode, flags: u64, repeat
         hold.generation += 1;
         let generation = hold.generation;
         let delay = Duration::from_millis(shared.hold_ms.load(Ordering::Relaxed));
-        // The Arc behind the tap lives as long as the app, so a reference to it can move to
-        // the timer thread as a plain address.
-        let shared_address = shared as *const Shared as usize;
+        let shared = Arc::clone(shared);
         thread::spawn(move || {
             thread::sleep(delay);
-            let shared = unsafe { &*(shared_address as *const Shared) };
             let mut hold = shared.hold.lock().unwrap_or_else(|error| error.into_inner());
             crate::debug!("hold timer: pressed {} opened {} generation {} of {}", hold.pressed, hold.opened, generation, hold.generation);
             if hold.pressed && !hold.opened && hold.generation == generation {
@@ -281,15 +279,15 @@ pub fn modifier_flags(modifiers: [bool; 4]) -> u64 {
 mod tests {
     use super::*;
 
-    fn shared() -> Shared {
-        Shared {
+    fn shared() -> Arc<Shared> {
+        Arc::new(Shared {
             hold_enabled: AtomicBool::new(true),
             hold_ms: AtomicU64::new(10_000),
             combo: Mutex::new(Some(Combo { key: KEY_V, flags: modifier_flags([true, false, true, false]) })),
             hold: Mutex::new(Hold::default()),
             tap: AtomicPtr::new(ptr::null_mut()),
             open_history: Box::new(|| {}),
-        }
+        })
     }
 
     const COMMAND: u64 = CGEventFlags::MaskCommand.bits();

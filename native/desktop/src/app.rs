@@ -227,6 +227,12 @@ impl<P: Platform> App<P> {
         match removed {
             Ok(texts) if !texts.is_empty() => {
                 self.platform.clear_private_text(&texts);
+                // An open detail window showing expired private text closes with it.
+                if let Some(detail) = self.detail.borrow().as_ref()
+                    && texts.iter().any(|text| detail.get_content().as_str() == text)
+                {
+                    let _ = detail.hide();
+                }
                 self.update_history();
             }
             Ok(_) => {}
@@ -1316,7 +1322,8 @@ impl<P: Platform> App<P> {
             let ui = PasteDetail::new()?;
             ui.global::<Palette>().set_dark(self.dark.get());
             ui.set_heading(format!("Clipboard entry · {}", clip.kind.key()).into());
-            let editable = clip.kind != Kind::Image;
+            // Private text can be looked at, not edited.
+            let editable = clip.kind != Kind::Image && !clip.private;
             ui.set_editable(editable);
             ui.set_font_family(screens::FONT_FAMILY.into());
             ui.set_content(clip.body.into());

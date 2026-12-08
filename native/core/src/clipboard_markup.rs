@@ -37,30 +37,44 @@ pub fn visible_text(markup: &str) -> Option<String> {
     let document = Html::parse_document(markup);
     let body = document.select(&BODY_SELECTOR).next()?;
     let mut text = String::new();
-    for node in body.descendants() {
+    // Depth-first, in document order, carrying whether a script/style/template is
+    // above: no walk up the ancestors of every text node (quadratic when deeply nested).
+    let mut stack = vec![(*body, false)];
+    while let Some((node, hidden)) = stack.pop() {
+        let mut hidden_below = hidden;
         match node.value() {
-            Node::Element(element)
-                if matches!(
-                    element.name(),
-                    "br" | "p" | "div" | "li" | "pre" | "tr" | "blockquote"
-                ) =>
-            {
-                if !text.is_empty() && !text.ends_with('\n') {
+            Node::Element(element) => {
+                let name = element.name();
+                if matches!(name, "script" | "style" | "template") {
+                    hidden_below = true;
+                } else if matches!(name, "br" | "p" | "div" | "li" | "pre" | "tr" | "blockquote")
+                    && !text.is_empty()
+                    && !text.ends_with('\n')
+                {
                     text.push('\n');
                 }
             }
-            Node::Text(value)
-                if !node.ancestors().any(|parent| {
-                    parent.value().as_element().is_some_and(|element| {
-                        matches!(element.name(), "script" | "style" | "template")
-                    })
-                }) =>
-            {
-                text.push_str(value);
-            }
+            Node::Text(value) if !hidden => text.push_str(value),
             _ => {}
         }
+        let children: Vec<_> = node.children().collect();
+        stack.extend(children.into_iter().rev().map(|child| (child, hidden_below)));
     }
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_text_skips_scripts_styles_and_templates_at_any_depth() {
+        let html = "<html><head><style>h1{}</style></head><body><div>One<script>var x = 1;</script></div>\
+                    <p>Two <b>bold</b></p><template><p>never</p></template><ul><li>Three</li></ul></body></html>";
+        assert_eq!(visible_text(html).as_deref(), Some("One\nTwo bold\nThree"));
+        let deep = format!("<body>{}deep{}</body>", "<span>".repeat(5000), "</span>".repeat(5000));
+        assert_eq!(visible_text(&deep).as_deref(), Some("deep"));
+        assert_eq!(visible_text("<body><script>only</script></body>"), None);
+    }
 }

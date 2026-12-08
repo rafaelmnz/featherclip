@@ -53,6 +53,9 @@ export "CARGO_TARGET_${upper}_RUSTFLAGS=$libs -C target-feature=+crt-static -C l
 export "RC_$var=llvm-rc"
 export RC=llvm-rc
 # --target goes right after the subcommand, ahead of any "--" (clippy -- -D warnings).
+# Paths of this machine stay out of the binary (see remap-paths.sh).
+root="$(cd "$(dirname "$0")/.." && pwd)"
+remap="$("$root/tools/remap-paths.sh" "$root" "$target")"
 subcommand=$1
 shift
-exec cargo "$subcommand" --target "$target" "$@"
+exec cargo --config "$remap" "$subcommand" --target "$target" "$@"

@@ -11,13 +11,15 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 identity="${FEATHERCLIP_SIGN_IDENTITY:-FeatherClip Dev}"
 cd "$root/native"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-cargo build --locked --release -p featherclip-macos --target aarch64-apple-darwin
+cargo --config "$("$root/tools/remap-paths.sh" "$root" aarch64-apple-darwin)" \
+    build --locked --release -p featherclip-macos --target aarch64-apple-darwin
 target="$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
 
 dist="$root/native/dist"
 app="$dist/FeatherClip.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+"$root/tools/check-path-leaks.sh" "$target/aarch64-apple-darwin/release/featherclip-macos"
 install -m 755 "$target/aarch64-apple-darwin/release/featherclip-macos" "$app/Contents/MacOS/FeatherClip"
 # macOS 26 shows icons in its own layered style only from an asset catalog: compile the
 # Icon Composer file (native/macos/FeatherClip.icon) when Xcode is installed, which also

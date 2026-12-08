@@ -244,7 +244,12 @@ impl Source {
                 let uri = url::Url::from_file_path(&path).map_err(|_| "Invalid file path")?;
                 vec![(atoms.Uri, format!("{uri}\r\n").into_bytes())]
             }
-            Kind::Link => vec![(atoms.Uri, format!("{}\r\n", clip.body.trim()).into_bytes())],
+            // A synced clip's kind comes from the other device: only a single web address
+            // goes into the URI list.
+            Kind::Link if Kind::for_text(&clip.body) == Kind::Link => {
+                vec![(atoms.Uri, format!("{}\r\n", clip.body.trim()).into_bytes())]
+            }
+            Kind::Link => Vec::new(),
             Kind::Text | Kind::Html => Vec::new(),
             // A file clip drops as the saved file (only once it has fully arrived).
             Kind::File => {
