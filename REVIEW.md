@@ -71,7 +71,7 @@ Every platform's build steps and the exact tool versions: `BUILDING.md`. Release
 
 ## 4. Changes
 
-### Unreleased: fixes from the 0.9.2 audit handoff
+### 0.9.3: fixes from the 0.9.2 audit handoff
 
 The sync protocol and wire format are unchanged. No colour, spacing, layout or animation changed. Items from the handoff that were already handled, or need the owner's decision, are listed after the table.
 
@@ -92,10 +92,25 @@ The sync protocol and wire format are unchanged. No colour, spacing, layout or a
 | Android: no Edit for private clips (keyboards learn from editable fields); the Edge panel doesn't copy private text while the phone is locked; the notification route for one-time codes needs `RECEIVE_SMS` like the Settings switch; `dataExtractionRules` exclude everything from cloud backup and device-to-device transfer (`allowBackup=false` doesn't cover D2D on Android 12+, and `devices.json` holds the device key); Settings text about sensitive text and background capture made accurate | `ui/History.kt`, `EdgePanel.kt`, `OtpReceiver.kt`, `AndroidManifest.xml`, `res/xml/data_extraction_rules.xml`, `ui/Screens.kt` | Android build |
 | macOS, Windows and Android release builds remap this machine's paths (repository, cargo cache, toolchain, home) like the Linux build, and fail if a path is left (`tools/remap-paths.sh`, `tools/check-path-leaks.sh`) | `tools/build-macos.sh`, `tools/cargo-windows.sh`, `tools/build-windows.sh`, `tools/build-android.sh` | builds on the Mac |
 | Test strings and notes use a made-up verification text instead of a real one | `core/src/otp.rs`, `REVIEW.md`, `OtpReceiver.kt` | otp tests |
+| Link previews parse only the page head when it has a title (pages are up to 2 MiB); `compact` builds no intermediate strings; `visible_text` walks the DOM once instead of every text node's ancestors | `core/src/link_preview.rs`, `core/src/clipboard_markup.rs` | `reads_the_head_and_falls_back_to_the_body`, `visible_text_skips_scripts_styles_and_templates_at_any_depth` |
+| `public_ip` also refuses AS112/AMT anycast ranges (192.31.196/24, 192.52.193/24, 192.175.48/24, 2620:4f:8000::/48) | `core/src/http.rs` | `special_purpose_ranges_are_not_public` |
+| Saved file names: direction overrides removed, trailing dots/spaces trimmed, Windows device names (CON, COM1, …) prefixed; image names for open/drag go through the same cleanup; a symlink inside the save folder is copied, not referenced | `core/src/files.rs` (`sanitize_name`, `add`), `history.rs image_file_name` | `sanitized_names_are_safe_on_every_platform` |
+| One-time codes: WebOTP lines need a real host (`@bob #2026` no longer counts), keyword phrases are matched with byte-preserving ASCII lowercase, a number right after a lone `-` is skipped | `core/src/otp.rs` | otp tests |
+| SQLite: `set_auto_ocr`, `finish_image_ocr` and `inherit_preferences` take the write lock up front (`IMMEDIATE`), `image_for_ocr` sets `trusted_schema=OFF`, page cache 4 MiB | `core/src/history.rs` | core tests |
+| Validation and fingerprints (which decode images) run before `BEGIN IMMEDIATE` in `insert`, `capture`, `import` and sync `apply` | `core/src/history.rs`, `core/src/sync.rs` | core and sync tests |
+| Sync `push` saves the peer cursor once per batch of 32 and when the exchange stops, not once per clip | `core/src/sync.rs` | sync tests |
+| Transport: frame length and data go out in one write; receive buffers are allocated once at the announced size; `connect_any` tries the first address alone for 150 ms before starting threads for the others | `core/src/peer_transport.rs`, `core/src/devices.rs` | sync and pairing tests |
+| Pairing: refusing a device counts as a failed attempt (pause, and pairing closes after 20); a hello that changes only the primary address is saved | `core/src/devices.rs` (`welcome`, `update_from_hello`) | pairing tests |
+| About › Security: 8-character code, how wrong codes are handled, and pairing-time discovery described as they work | `core/src/about.rs` | review |
+| Desktop: private text opens read-only in the detail window, which closes when that text expires | `desktop/src/app.rs` | desktop tests |
+| Linux: the sound file falls back to the 0700 data folder instead of `/tmp`; a link clip goes into a drag's URI list only if it is a single web address | `linux/src/main.rs`, `linux/src/drag.rs` | Linux clippy |
+| macOS: command socket reads at most 256 bytes; `open --`; oversized TIFF refused before conversion; the hold timer keeps an `Arc` instead of a raw address (tests no longer leave dangling pointers) | `macos/src/commands.rs`, `main.rs`, `pasteboard.rs`, `keyboard.rs` | macOS clippy and tests |
+| Windows: `uxtheme.dll` loaded from System32 only | `windows/src/tray.rs` | Windows clippy |
+| Android release builds strip `Log.v`/`Log.d` (info lines stay: they name steps only) | `android/app/proguard-rules.pro` | release build |
 
 Already handled before this round: `toggle_history` uses `refresh_history` (0.9.1); private rows reach both history UIs as kind `text`, so no link preview was requested for them.
 
-Left for the owner (handoff "decisions"): git history rewrite; the Windows administrator mode redesign (signed Program Files install with `uiAccess`); a link preview setting; asking before adding devices introduced by a paired device; Share behaviour; GPU renderer; a pipelined sync v3. Larger work not done here: pairing rendezvous decoupled from the code (and `FCP?` rate limits), GNOME extension caller checks, the image BLOB table split and thumbnail cache, off-UI-thread file and image work.
+Left for the owner (handoff "decisions"): git history rewrite; the Windows administrator mode redesign (signed Program Files install with `uiAccess`); a link preview setting; asking before adding devices introduced by a paired device; Share behaviour; GPU renderer; a pipelined sync v3. Not done because they need checks on real devices: pairing rendezvous decoupled from the code (and `FCP?` rate limits), pairing code rotation, GNOME extension caller checks, the image BLOB table split and thumbnail cache, keeping valid PNGs without re-encoding, off-UI-thread file and image work, Windows administrator-mode paths, LAN beacon opt-out, Android main-thread, Edge panel size and Compose work.
 
 ### 0.9.2 (Android APK replaced 2026-12-02, same version): one-time codes on Android 17
 

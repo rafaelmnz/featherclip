@@ -1264,32 +1264,37 @@ impl Drop for Devices {
     }
 }
 
-/// Connects to whichever address answers first (the first one gets a short head start).
+/// Connects to whichever address answers first. The first one gets a short head start,
+/// and the others are only tried (each on its own thread) when it hasn't answered by then.
 fn connect_any(candidates: &[SocketAddr]) -> Result<(TcpStream, SocketAddr)> {
     let (results, received) = mpsc::channel();
-    // Set once one address answers: the others that have not started yet stay quiet.
-    let done = Arc::new(AtomicBool::new(false));
-    for (index, address) in candidates.iter().copied().enumerate() {
+    let spawn = |address: SocketAddr| -> Result<()> {
         let results = results.clone();
-        let done = done.clone();
         thread::Builder::new().name("device-connect".into()).spawn(move || {
-            if index > 0 {
-                thread::sleep(Duration::from_millis(150));
-                if done.load(Ordering::Relaxed) {
-                    return;
-                }
-            }
             let _ = results.send(TcpStream::connect_timeout(&address, DIRECT_TIMEOUT).map(|stream| (stream, address)));
         })?;
+        Ok(())
+    };
+    let Some((&first, rest)) = candidates.split_first() else {
+        return Err("No address for this device".into());
+    };
+    spawn(first)?;
+    let mut last = None;
+    match received.recv_timeout(Duration::from_millis(150)) {
+        Ok(Ok(connected)) => return Ok(connected),
+        Ok(Err(error)) => last = Some(error),
+        Err(_) => {}
+    }
+    for &address in rest {
+        spawn(address)?;
     }
     drop(results);
-    let mut last = None;
-    for result in received {
+    let mut pending = candidates.len() - usize::from(last.is_some());
+    while pending > 0 {
+        let Ok(result) = received.recv() else { break };
+        pending -= 1;
         match result {
-            Ok(connected) => {
-                done.store(true, Ordering::Relaxed);
-                return Ok(connected);
-            }
+            Ok(connected) => return Ok(connected),
             Err(error) => last = Some(error),
         }
     }
@@ -1901,6 +1906,17 @@ fn welcome(
     let allowed = answered.recv_timeout(ALLOW_WAIT).unwrap_or(false);
     notify(Event::AskAllow(None));
     if !allowed {
+        // A refusal counts like a wrong code: a device asking again and again can't keep
+        // the question on screen, and the next try waits.
+        let mut window = hub.pairing.lock().unwrap();
+        window.failures += 1;
+        if window.failures >= MAX_FAILED_CODES {
+            drop(window);
+            hub.close_pairing();
+            notify(Event::PairingClosed);
+        } else {
+            window.retry_after = Some(Instant::now() + FAILED_CODE_PAUSE);
+        }
         return Err(format!("{name} was not allowed to pair").into());
     }
     // Connections through the internet endpoint come from this device itself.
@@ -2177,6 +2193,7 @@ fn update_from_hello(shared: &Shared, remote: Key, hello: Hello, notify: &Notify
         updated.addresses.truncate(MAX_ADDRESSES);
         let changed = updated.identity.name != current.identity.name
             || updated.internet != current.internet
+            || updated.address != current.address
             || updated.addresses != current.addresses;
         if !changed {
             return Ok(());

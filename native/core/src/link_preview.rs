@@ -138,6 +138,27 @@ static LINK_ICON_SELECTOR: LazyLock<Selector> = LazyLock::new(|| {
 });
 
 fn page_metadata(page: &str) -> (String, String, Option<String>) {
+    // Titles, descriptions and images live in <head>: parse only that when the page has
+    // one with a title (pages can be 2 MiB; their head is a few KiB).
+    if let Some(end) = head_end(page) {
+        let head = page_metadata_of(&page[..end]);
+        if !head.0.is_empty() {
+            return head;
+        }
+    }
+    page_metadata_of(page)
+}
+
+/// Where `</head>` ends, if it does.
+fn head_end(page: &str) -> Option<usize> {
+    let bytes = &page.as_bytes()[..page.len().min(512 * 1024)];
+    bytes
+        .windows(7)
+        .position(|window| window.eq_ignore_ascii_case(b"</head>"))
+        .map(|index| index + 7)
+}
+
+fn page_metadata_of(page: &str) -> (String, String, Option<String>) {
     let document = Html::parse_document(page);
     let mut meta = HashMap::new();
     for entry in document.select(&META_SELECTOR) {
@@ -188,13 +209,25 @@ fn page_metadata(page: &str) -> (String, String, Option<String>) {
 }
 
 fn compact(value: &str, limit: usize) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(limit)
-        .collect()
+    let mut out = String::new();
+    let mut count = 0;
+    for word in value.split_whitespace() {
+        if count > 0 {
+            if count >= limit {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+        }
+        for character in word.chars() {
+            if count >= limit {
+                return out;
+            }
+            out.push(character);
+            count += 1;
+        }
+    }
+    out
 }
 
 fn thumbnail(bytes: &[u8]) -> Option<RgbaImage> {
@@ -237,6 +270,18 @@ mod tests {
             page_metadata("<title>Fallback &amp; more</title>").0,
             "Fallback & more"
         );
+    }
+
+    #[test]
+    fn reads_the_head_and_falls_back_to_the_body() {
+        let body = "<p>filler</p>".repeat(10_000);
+        let page = format!("<html><HEAD><title>From head</title></HEAD><body><h1>Body</h1>{body}</body></html>");
+        assert_eq!(page_metadata(&page).0, "From head");
+        let page = format!("<html><head><meta charset=utf-8></head><body><h1>Body title</h1>{body}</body></html>");
+        assert_eq!(page_metadata(&page).0, "Body title");
+        assert_eq!(compact("  a  b\n c ", 3), "a b");
+        assert_eq!(compact("ab cd", 3), "ab ");
+        assert_eq!(compact("héllo wörld", 20), "héllo wörld");
     }
 
     #[test]

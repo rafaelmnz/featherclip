@@ -349,9 +349,13 @@ impl Platform for Linux {
             if !preview && gnome::do_not_disturb() {
                 return;
             }
-            let directory = std::env::var_os("XDG_RUNTIME_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir);
+            // Without a runtime folder, FeatherClip's own (0700) data folder, never a
+            // shared /tmp where another user could plant the file first.
+            let Some(directory) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).or_else(|| {
+                history::data_path().ok().and_then(|path| path.parent().map(PathBuf::from))
+            }) else {
+                return;
+            };
             let path = directory.join(featherclip_core::sound::file_name(id));
             if !path.exists() && std::fs::write(&path, featherclip_core::sound::wav(id)).is_err() {
                 return;

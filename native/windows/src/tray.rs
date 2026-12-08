@@ -11,7 +11,7 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::{
             DataExchange::COPYDATASTRUCT,
-            LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
+            LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
         },
         UI::{
             Shell::{
@@ -296,7 +296,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 /// 135, "allow dark"), as Explorer's own menus do. Without it the menu is always light.
 fn allow_dark_menus() {
     unsafe {
-        let Ok(uxtheme) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+        // Only from System32, never from the program's or the current folder.
+        let Ok(uxtheme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
         if let Some(set_preferred_app_mode) = GetProcAddress(uxtheme, PCSTR(135 as *const u8)) {
             let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set_preferred_app_mode);
             set(1);

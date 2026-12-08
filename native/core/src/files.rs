@@ -94,7 +94,10 @@ pub fn add(store: &Store, source: &Path, display_name: Option<&str>) -> Result<b
     );
     let folder = folder(store);
     fs::create_dir_all(&folder)?;
-    let inside = source
+    // A link in the save folder is copied like any outside file: the clip then points
+    // at a file of its own, not at whatever the link may point to later.
+    let link = fs::symlink_metadata(source)?.file_type().is_symlink();
+    let inside = !link && source
         .parent()
         .zip(fs::canonicalize(&folder).ok())
         .is_some_and(|(parent, folder)| fs::canonicalize(parent).ok() == Some(folder));
@@ -165,7 +168,21 @@ pub fn sanitize_name(name: &str) -> String {
             }
         })
         .collect();
-    clean = clean.trim().trim_start_matches('.').to_owned();
+    // Direction overrides can disguise an extension ("photo\u{202e}gpj.exe").
+    clean.retain(|character| {
+        !matches!(character, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    });
+    // Windows drops trailing dots and spaces, so the file would get another name.
+    clean = clean.trim().trim_start_matches('.').trim_end_matches(['.', ' ']).to_owned();
+    // Device names Windows reserves in every folder (with any extension).
+    let stem = clean.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        clean.insert(0, '_');
+    }
     while clean.len() > 200 {
         let (stem, extension) = split_extension(&clean);
         let mut stem = stem.to_owned();
@@ -320,6 +337,17 @@ impl Utf8Prefix for std::result::Result<&str, std::str::Utf8Error> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitized_names_are_safe_on_every_platform() {
+        assert_eq!(sanitize_name("photo\u{202e}gpj.exe"), "photogpj.exe");
+        assert_eq!(sanitize_name("notes. . "), "notes");
+        assert_eq!(sanitize_name("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_name("lpt1"), "_lpt1");
+        assert_eq!(sanitize_name("com10.txt"), "com10.txt");
+        assert_eq!(sanitize_name("a:b*c?.txt"), "a_b_c_.txt");
+        assert_eq!(sanitize_name("..."), "file");
+    }
 
     #[test]
     fn publishes_a_complete_file_without_following_a_name_collision() -> Result<()> {

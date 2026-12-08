@@ -6,7 +6,7 @@ This repository holds the complete source of every app, the build and packaging 
 and the notes needed to continue the work or rebuild everything from scratch. Only the
 signing keys are left out.
 
-Current release: **0.9.2** (2026-12-01; GitHub release `v0.9.2` has every package).
+Current release: **0.9.3** (2026-12-08; GitHub release `v0.9.3` has every package).
 
 ## 1. Read in this order
 
@@ -55,7 +55,7 @@ Current release: **0.9.2** (2026-12-01; GitHub release `v0.9.2` has every packag
   are checked with real renders (`./build/preview.sh`, `FEATHERCLIP_SNAPSHOTS`), and
   behaviour on real devices. Say plainly what was and wasn't checked.
 
-## 3. State (0.9.2)
+## 3. State (0.9.3)
 
 | Platform | State |
 |---|---|

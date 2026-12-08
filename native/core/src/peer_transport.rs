@@ -270,7 +270,7 @@ impl Channel {
         if length > limit {
             return Err("Device message exceeds size limit".into());
         }
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(length);
         while bytes.len() < length {
             let needed = (length - bytes.len()).min(MAX_PAYLOAD);
             let data = self.read()?;
@@ -359,12 +359,11 @@ fn receive_handshake(
 }
 
 fn write_frame(stream: &mut TcpStream, data: &[u8], deadline: Instant) -> Result<()> {
-    write_full(
-        stream,
-        &(u16::try_from(data.len())?).to_be_bytes(),
-        deadline,
-    )?;
-    write_full(stream, data, deadline)?;
+    // Length and data in one write: with TCP_NODELAY two writes are two packets.
+    let mut frame = Vec::with_capacity(2 + data.len());
+    frame.extend_from_slice(&(u16::try_from(data.len())?).to_be_bytes());
+    frame.extend_from_slice(data);
+    write_full(stream, &frame, deadline)?;
     Ok(())
 }
 

@@ -2,7 +2,7 @@
 //! temporary folder, named after the data folder) for "OpenMain", "ToggleHistory" and "Ping"
 //! from later launches (`MACOS.md` §2).
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::{
         fs::PermissionsExt,
         net::{UnixListener, UnixStream},
@@ -51,7 +51,8 @@ pub fn serve(handle: impl Fn(&str) + Send + 'static) -> std::io::Result<()> {
         for stream in listener.incoming().flatten() {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut line = String::new();
-            let mut reader = BufReader::new(&stream);
+            // Commands are a few bytes: never buffer more than a line's worth.
+            let mut reader = BufReader::new((&stream).take(256));
             if reader.read_line(&mut line).is_err() {
                 continue;
             }

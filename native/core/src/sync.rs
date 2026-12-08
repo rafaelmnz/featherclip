@@ -423,14 +423,18 @@ fn apply(
     origin: &str,
     applied: &mut Applied,
 ) -> Result<()> {
+    let kind = header.kind().ok_or("Unsupported clip type")?;
+    // Contents are checked against their fingerprint (an image is decoded for that)
+    // before the write lock is taken.
+    let received = payload.map(|payload| received_clip(kind, header, payload)).transpose()?;
     immediate(connection, |connection| {
         observe(connection, header.clock())?;
         let plan = plan(connection, header)?;
-        if plan.needs_payload() && payload.is_none() {
+        if plan.needs_payload() && received.is_none() {
             return Ok(());
         }
+        let mut received = received;
         let uid = &header.uid[..];
-        let kind = header.kind().ok_or("Unsupported clip type")?;
         match plan {
             Plan::Skip => return Ok(()),
             Plan::Reject => {
@@ -455,8 +459,7 @@ fn apply(
                     .extend(delete_clip(connection, &row.uid, header.hlc, Some(origin))?);
             }
             Plan::Insert => {
-                let payload = payload.ok_or("Missing clip contents")?;
-                let clip = received_clip(kind, header, payload)?;
+                let clip = received.take().ok_or("Missing clip contents")?;
                 connection.execute("DELETE FROM tombstones WHERE uid=?1", [uid])?;
                 connection.execute(
                     "INSERT INTO history(uid,kind,body,search_text,image,fingerprint,favorite,saved_at,
@@ -513,8 +516,7 @@ fn apply(
                 let mut file_changed = false;
                 if content {
                     if needs_payload {
-                        let payload = payload.ok_or("Missing clip contents")?;
-                        let clip = received_clip(kind, header, payload)?;
+                        let clip = received.take().ok_or("Missing clip contents")?;
                         file_changed = kind == Kind::File;
                         connection.execute(
                             "UPDATE history SET kind=?2,body=?3,search_text=?4,image=?5,fingerprint=?6,
@@ -744,51 +746,65 @@ pub(crate) fn push(channel: &mut Channel, store: &Store, peer: &str) -> Result<u
         }
     };
     let mut sent = 0;
-    loop {
-        let batch: Vec<(i64, Vec<u8>, Option<String>)> = connection
-            .prepare_cached("SELECT seq,uid,origin FROM changes WHERE seq>?1 ORDER BY seq LIMIT ?2")?
-            .query_map(params![acked, BATCH], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        if batch.is_empty() {
-            break;
-        }
-        for (seq, uid, origin) in batch {
-            if origin.as_deref() != Some(peer)
-                && let Some(header) = outgoing(connection, &uid)?
-            {
-                channel.send(&serde_json::to_vec(&header)?)?;
-                let answer = channel.receive(8)?;
-                match answer.as_slice() {
-                    b"full" => {
-                        if header.deleted {
-                            return Err("Missing clip contents".into());
-                        }
-                        let payload = payload(connection, &uid)?;
-                        channel.send(payload.body.as_bytes())?;
-                        channel.keep_alive();
-                        channel.send(payload.search_text.as_bytes())?;
-                        channel.keep_alive();
-                        channel.send(payload.image.as_deref().unwrap_or_default())?;
-                        expect_ok(channel)?;
-                        sent += 1;
-                    }
-                    b"meta" => {
-                        expect_ok(channel)?;
-                        sent += 1;
-                    }
-                    b"skip" => {}
-                    _ => return Err("Unexpected sync answer".into()),
-                }
-                channel.keep_alive();
+    let save = |acked: i64| -> Result<()> {
+        connection
+            .prepare_cached("UPDATE peer_state SET acked=?2 WHERE peer=?1")?
+            .execute(params![peer, acked])?;
+        Ok(())
+    };
+    // The cursor is saved once per batch (and when the exchange stops), not once per
+    // clip: a clip whose acknowledgement wasn't saved is only offered again and skipped.
+    let mut saved = acked;
+    let result = (|| -> Result<()> {
+        loop {
+            let batch: Vec<(i64, Vec<u8>, Option<String>)> = connection
+                .prepare_cached("SELECT seq,uid,origin FROM changes WHERE seq>?1 ORDER BY seq LIMIT ?2")?
+                .query_map(params![acked, BATCH], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            if batch.is_empty() {
+                return Ok(());
             }
-            acked = seq;
-            connection
-                .prepare_cached("UPDATE peer_state SET acked=?2 WHERE peer=?1")?
-                .execute(params![peer, acked])?;
+            for (seq, uid, origin) in batch {
+                if origin.as_deref() != Some(peer)
+                    && let Some(header) = outgoing(connection, &uid)?
+                {
+                    channel.send(&serde_json::to_vec(&header)?)?;
+                    let answer = channel.receive(8)?;
+                    match answer.as_slice() {
+                        b"full" => {
+                            if header.deleted {
+                                return Err("Missing clip contents".into());
+                            }
+                            let payload = payload(connection, &uid)?;
+                            channel.send(payload.body.as_bytes())?;
+                            channel.keep_alive();
+                            channel.send(payload.search_text.as_bytes())?;
+                            channel.keep_alive();
+                            channel.send(payload.image.as_deref().unwrap_or_default())?;
+                            expect_ok(channel)?;
+                            sent += 1;
+                        }
+                        b"meta" => {
+                            expect_ok(channel)?;
+                            sent += 1;
+                        }
+                        b"skip" => {}
+                        _ => return Err("Unexpected sync answer".into()),
+                    }
+                    channel.keep_alive();
+                }
+                acked = seq;
+            }
+            save(acked)?;
+            saved = acked;
         }
+    })();
+    if acked != saved {
+        save(acked)?;
     }
+    result?;
     channel.send(b"")?;
     Ok(sent)
 }

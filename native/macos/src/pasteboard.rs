@@ -137,7 +137,13 @@ fn read(pasteboard: &NSPasteboard) -> Result<Option<Clip>, String> {
     }
     let png = pasteboard
         .dataForType(unsafe { NSPasteboardTypePNG })
-        .or_else(|| pasteboard.dataForType(unsafe { NSPasteboardTypeTIFF }).and_then(|tiff| tiff_to_png(&tiff)));
+        // TIFF is uncompressed: refuse an oversized one before converting it.
+        .or_else(|| {
+            pasteboard
+                .dataForType(unsafe { NSPasteboardTypeTIFF })
+                .filter(|tiff| tiff.length() <= 4 * MAX_IMAGE_BYTES)
+                .and_then(|tiff| tiff_to_png(&tiff))
+        });
     if let Some(png) = png {
         let bytes = png.to_vec();
         if bytes.len() > MAX_IMAGE_BYTES {

@@ -1,13 +1,18 @@
 # FeatherClip changelog
 
-## Unreleased
+## 0.9.3
 
+- Android: a FeatherClip Edge panel on Samsung Galaxy phones shows your recent clips; tap one to copy it. (Samsung tablets and foldables only allow their own panels.)
 - Private text stays private (and still expires) when the same text arrives from another device, and once private text is deleted or expires nothing derived from it is left behind on this device.
 - Link previews skip more links that carry sign-in tokens or actions (log out, revoke, approve, delete), never follow a secure link to an insecure one, and never look up names that only exist on your local network.
 - Windows: copies that password managers mark as "not for clipboard history" are recognized reliably.
 - Linux: Super+V opens the history a little sooner, and a copy whose app doesn't answer whether it is a password in time is kept as private text instead of ordinary history.
 - Android: private text can't be opened in Edit, the Edge panel needs the phone unlocked to copy private text, one-time codes are no longer read from notifications once the SMS permission is turned off, and nothing is copied to a new phone by Android's phone-to-phone transfer. Settings now describes accurately what happens to sensitive text and what background capture can see.
 - Faster copying with a long history: checking for a repeated copy no longer reads every clip.
+- Faster and lighter: images received or copied are checked before the history is locked, sync saves its progress once per batch instead of once per clip, and connections use fewer packets and threads.
+- Link previews read only the top of a page, files saved from other devices get names that are safe on every system, and one-time codes are found more precisely (web codes need a real site name, negative numbers are skipped).
+- Pairing: refusing a device counts like a wrong code, so a device can't keep asking. Settings › Security describes pairing and network discovery accurately.
+- Desktop: private text opens read-only, and its window closes when the text expires.
 
 ## 0.9.2
 

@@ -243,7 +243,14 @@ pub fn public_ip(ip: IpAddr) -> bool {
                 && a < 224
                 && !matches!(
                     (a, b, c),
-                    (100, 64..=127, _) | (192, 0, 0) | (192, 88, 99) | (198, 18..=19, _)
+                    (100, 64..=127, _)
+                        | (192, 0, 0)
+                        | (192, 88, 99)
+                        | (198, 18..=19, _)
+                        // AS112 and AMT anycast (RFC 7534, 7535, 7450).
+                        | (192, 31, 196)
+                        | (192, 52, 193)
+                        | (192, 175, 48)
                 )
         }
         IpAddr::V6(ip) => {
@@ -252,6 +259,8 @@ pub fn public_ip(ip: IpAddr) -> bool {
                 && a != 0x2002
                 && a != 0x3fff
                 && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
+                // AS112 for IPv6 (RFC 7534).
+                && !(a == 0x2620 && b == 0x4f && ip.segments()[2] == 0x8000)
         }
     }
 }
@@ -260,6 +269,16 @@ pub fn public_ip(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn special_purpose_ranges_are_not_public() {
+        for ip in ["192.31.196.1", "192.52.193.9", "192.175.48.6", "2620:4f:8000::1", "100.64.0.1", "::ffff:10.0.0.1"] {
+            assert!(!public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["93.184.216.34", "2606:4700::1111"] {
+            assert!(public_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
 
     #[test]
     fn local_names_are_never_looked_up() {
