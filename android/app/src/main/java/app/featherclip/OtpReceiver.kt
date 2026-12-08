@@ -56,9 +56,14 @@ class OtpReceiver : BroadcastReceiver() {
         /** A new-message notification from the default SMS app (also covers RCS chats). */
         fun fromNotification(context: Context, event: android.view.accessibility.AccessibilityEvent) {
             val pkg = event.packageName?.toString() ?: return
+            // Settings shows Copy one-time codes as off without the SMS permission, so the
+            // notification route follows it: no permission, no reading.
+            if (context.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) return
             val sms = runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull()
             if (pkg != sms && pkg !in MESSAGING_APPS) return
-            // The first entry is the title (the sender, often a short code like "743632"): skip it.
+            // The first entry is the title (the sender, often a short code like "735190"): skip it.
             // When several texts are bundled, the newest is last: read only that one, so an older
             // code is never copied again when a new message without a code arrives.
             val parts = event.text.map { it?.toString().orEmpty() }

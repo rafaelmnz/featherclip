@@ -175,6 +175,28 @@ pub fn restart() {
     eprintln!("FeatherClip could not restart to update the pointer size: {error}");
 }
 
+/// Set on the process `start_fresh` starts, which has asked for a running FeatherClip.
+const FRESH_START: &str = "FEATHERCLIP_FRESH_START";
+
+/// Whether this process was started by `start_fresh`. Clears the marker, so programs
+/// FeatherClip starts don't inherit it. Call at the start of `main`, before any thread.
+pub fn fresh_start() -> bool {
+    let fresh = env::var_os(FRESH_START).is_some();
+    if fresh {
+        // SAFETY: called at the start of `main`, before any thread exists (see `apply`).
+        unsafe { env::remove_var(FRESH_START) };
+    }
+    fresh
+}
+
+/// Runs FeatherClip again in this process with the same arguments, marked so that it
+/// doesn't ask for a running FeatherClip first. Only returns if that fails.
+pub fn start_fresh(args: &[String]) {
+    use std::os::unix::process::CommandExt;
+    let error = Command::new(restart_binary()).args(args).env(FRESH_START, "1").exec();
+    eprintln!("FeatherClip could not start fresh: {error}");
+}
+
 fn apply(name: &str, value: Option<String>) {
     let Some(value) = value else { return };
     if env::var(name).ok().as_deref() == Some(value.as_str()) {

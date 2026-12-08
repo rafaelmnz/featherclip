@@ -236,8 +236,8 @@ mod tests {
             ("Your parcel 123456 is on its way", None),
             ("Your login code is ready in the app", None),
             // A notification: the sender's short code comes before the message.
-            ("743632 279524 is your QGenda verification code", Some("279524")),
-            ("743632: 279524 is your QGenda verification code", Some("279524")),
+            ("735190 284613 is your Acme verification code", Some("284613")),
+            ("735190: 284613 is your Acme verification code", Some("284613")),
             ("Your code is 4829. Questions? Call 18005551234", Some("4829")),
             ("Pay $1250 with code 77120345", Some("77120345")),
             // Other numbers in the message: amounts, dates, times, phone numbers, references.

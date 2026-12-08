@@ -137,6 +137,20 @@ fn received_private(connection: &Connection, uid: &[u8], header: &Header) -> Res
     Ok(())
 }
 
+/// A clip that is private here stays private when a peer updates it: the update's text
+/// stays out of the search index, and private text that never left this device stays
+/// out of the change log.
+fn keep_private(connection: &Connection, uid: &[u8]) -> Result<()> {
+    let private: bool = connection
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM private_clips WHERE uid=?1)")?
+        .query_row([uid], |row| row.get(0))?;
+    if private {
+        connection.execute("UPDATE history SET search_text='' WHERE uid=?1 AND search_text<>''", [uid])?;
+        keep_local_private(connection, uid)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn log_change(connection: &Connection, uid: &[u8], origin: Option<&str>) -> Result<()> {
     connection
         .prepare_cached("DELETE FROM changes WHERE uid=?1")?
@@ -171,10 +185,13 @@ pub(crate) fn delete_clip(
     let local_only: bool = connection
         .prepare_cached("SELECT EXISTS(SELECT 1 FROM private_clips WHERE uid=?1 AND local=1)")?
         .query_row([uid], |row| row.get(0))?;
+    // A local tombstone is never sent and only needs the id: for private text, keep
+    // no hash of it at all.
+    let kept_fingerprint = if local_only { vec![0u8; 32] } else { fingerprint.clone() };
     connection.execute(
         "INSERT OR REPLACE INTO tombstones(uid,hlc,local,kind,fingerprint,deleted_at)
          VALUES (?1,?2,?3,?4,?5,unixepoch())",
-        params![uid, clock, local_only, kind, fingerprint],
+        params![uid, clock, local_only, kind, kept_fingerprint],
     )?;
     connection.execute("DELETE FROM history WHERE uid=?1", [uid])?;
     if !local_only {
@@ -486,6 +503,11 @@ fn apply(
                         "UPDATE history SET uid=?2 WHERE id=?1",
                         params![row.id, uid],
                     )?;
+                    // Private text keeps its privacy (and its expiry) under the new id.
+                    connection.execute(
+                        "UPDATE OR REPLACE private_clips SET uid=?2 WHERE uid=?1",
+                        params![row.uid, uid],
+                    )?;
                     connection.execute("DELETE FROM tombstones WHERE uid=?1", [uid])?;
                 }
                 let mut file_changed = false;
@@ -528,6 +550,7 @@ fn apply(
                 let pending_file = kind == Kind::File && (file_changed || !row.file_ready);
                 finish_update(connection, uid, kind, !pending_file, origin, applied)?;
                 received_private(connection, uid, header)?;
+                keep_private(connection, uid)?;
             }
         }
         applied.changed = true;
@@ -1068,4 +1091,57 @@ pub(crate) fn fetch_file(
     let finished = finished?;
     let _ = fs::remove_file(&partial);
     Ok(finished)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::{Clip, PRIVATE_MASK, Store};
+
+    /// The same text arriving from a peer under a smaller id merges into the local row:
+    /// if that row is private here, it must stay private, hidden and unsearchable.
+    #[test]
+    fn merging_a_private_clip_keeps_it_private() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("history.sqlite3"))?;
+        store.capture(&Clip::private_text("correct horse battery".into(), None))?;
+        let local = store.search("", None)?;
+        assert!(local[0].private);
+        let row = row_where(&store.connection, "id=?1", [local[0].id])?.expect("row");
+        let mut smaller = [0u8; 16];
+        smaller[15] = 1;
+        assert!(smaller[..] < row.uid[..]);
+        let header = Header {
+            uid: smaller,
+            hlc: row.hlc + 1,
+            pin: 0,
+            deleted: false,
+            kind: row.kind.clone(),
+            fp: row.fingerprint.as_slice().try_into()?,
+            favorite: false,
+            saved_at: unix_seconds(),
+            copied: false,
+            file_size: None,
+            private: None,
+        };
+        let payload = Payload {
+            body: "correct horse battery".into(),
+            search_text: "correct horse battery".into(),
+            image: None,
+        };
+        let mut applied = Applied::default();
+        apply(&store.connection, &header, Some(payload), "peer", &mut applied)?;
+        let rows = store.search("", None)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].uid, hex_lower(&smaller));
+        assert!(rows[0].private, "still private under the merged id");
+        assert_eq!(rows[0].text, PRIVATE_MASK);
+        assert!(store.search("horse", None)?.is_empty(), "not searchable");
+        assert!(store.next_expiry().is_some(), "still expires");
+        Ok(())
+    }
+
+    fn hex_lower(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
 }

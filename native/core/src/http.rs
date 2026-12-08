@@ -52,7 +52,12 @@ pub fn get_as(
                     .find(|(header, _)| header.eq_ignore_ascii_case("location"))?
                     .1
                     .trim();
-                url = url.join(location).ok()?;
+                let next = url.join(location).ok()?;
+                // Never from HTTPS down to plain HTTP.
+                if url.scheme() == "https" && next.scheme() != "https" {
+                    return None;
+                }
+                url = next;
             }
             _ => return None,
         }
@@ -117,6 +122,15 @@ impl Write for TimedSocket {
     }
 }
 
+/// Single-label names ("router", "nas") and local-only suffixes.
+fn local_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    !host.contains('.')
+        || [".local", ".lan", ".home", ".internal", ".intranet", ".corp", ".localhost", ".home.arpa"]
+            .iter()
+            .any(|suffix| host.ends_with(suffix))
+}
+
 fn download(
     url: &Url,
     limit: usize,
@@ -138,6 +152,9 @@ fn download(
         return None;
     }
     let address = match url.host()? {
+        // Names that only exist on a local network are not even looked up: the lookup
+        // itself (mDNS, the router's DNS) would announce the address.
+        Host::Domain(host) if local_name(host) => return None,
         Host::Domain(host) => (host, port)
             .to_socket_addrs()
             .ok()?
@@ -239,3 +256,18 @@ pub fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_names_are_never_looked_up() {
+        for host in ["router", "nas.local", "printer.lan", "fritz.box.home.arpa", "intranet.corp", "LOCALHOST", "a.local."] {
+            assert!(local_name(host), "{host}");
+        }
+        for host in ["example.com", "github.com", "news.bbc.co.uk", "localdomain.org"] {
+            assert!(!local_name(host), "{host}");
+        }
+    }
+}

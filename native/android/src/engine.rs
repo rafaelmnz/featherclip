@@ -694,6 +694,10 @@ fn link_preview_for(request: &Value) -> Result<Value> {
             return Ok(Err(json!({"title": p.title, "description": p.description, "image": p.image.is_some()})));
         }
         let clip = engine.store.get(number(request, "id")? as i32)?.ok_or("Clip deleted")?;
+        // Only links, and never private text: its address must not be fetched.
+        if clip.kind != Kind::Link || clip.private {
+            return Ok(Err(json!({"title": "", "description": "", "image": false})));
+        }
         Ok(Ok(clip.body))
     })?;
     let url = match url {

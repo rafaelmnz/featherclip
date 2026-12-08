@@ -1301,6 +1301,9 @@ fn listen_tcp(port: u16) -> Result<TcpListener> {
     let dual_stack = (|| {
         let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
         socket.set_only_v6(false)?;
+        // On Unix this only allows a quick restart. On Windows SO_REUSEADDR would let
+        // another program bind the same port and take the connections.
+        #[cfg(unix)]
         socket.set_reuse_address(true)?;
         socket.bind(&address.into())?;
         socket.listen(16)?;
@@ -1961,6 +1964,10 @@ fn accept(
     if hub.peer(&id).is_none() {
         return Err("Clipboard sender is not paired".into());
     }
+    // Noise IK's first message can be replayed by anyone who saw it, so the peer is
+    // only proven once its first encrypted frame decrypts: learn its address and mark
+    // it reachable after that, never from the handshake alone.
+    let kind = String::from_utf8(channel.receive(8)?)?;
     let internet = hub.via_relay(address);
     if !internet {
         hub.learn_address(remote, address, None);
@@ -1968,7 +1975,6 @@ fn accept(
     hub.record(&id, true, internet);
     // The peer is reachable: deliver anything waiting for it.
     hub.kick(&id);
-    let kind = String::from_utf8(channel.receive(8)?)?;
     match kind.as_str() {
         "hello" => {
             let hello: Hello = serde_json::from_slice(&channel.receive(MAX_HELLO_BYTES)?)?;

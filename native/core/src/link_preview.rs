@@ -72,7 +72,14 @@ fn is_sensitive(url: &Url) -> bool {
         "verify",
         "confirm",
         "activate",
-        "unsubscribe",
+        "unsub",
+        "logout",
+        "signout",
+        "sign-out",
+        "revoke",
+        "approve",
+        "decline",
+        "delete",
         "magic",
         "invite",
         "login",
@@ -86,9 +93,17 @@ fn is_sensitive(url: &Url) -> bool {
     ];
     let lower = |value: &str| value.to_ascii_lowercase();
     let parameter_is_secret = |name: &str| PARAMETERS.iter().any(|word| lower(name).contains(word));
+    // Long opaque values are usually embedded tokens (JWTs have dots; some are
+    // percent-encoded).
+    let opaque = |value: &str| {
+        value.len() >= 32
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'%' | b'~' | b'='))
+    };
     if url
         .query_pairs()
-        .any(|(name, _)| parameter_is_secret(&name))
+        .any(|(name, value)| parameter_is_secret(&name) || opaque(&value))
     {
         return true;
     }
@@ -106,10 +121,7 @@ fn is_sensitive(url: &Url) -> bool {
             let segment = lower(segment);
             PATHS.iter().any(|word| segment.contains(word))
                 // Long opaque segments are usually embedded tokens.
-                || (segment.len() >= 32
-                    && segment
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+                || opaque(&segment)
         })
     })
 }
@@ -236,12 +248,17 @@ mod tests {
             "https://example.com/u/unsubscribe",
             "https://example.com/#access_token=abc",
             "https://example.com/d/0123456789abcdef0123456789abcdef01",
+            "https://example.com/account/logout",
+            "https://example.com/sessions/42/revoke",
+            "https://example.com/l?t=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl",
+            "https://example.com/e/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl",
         ] {
             assert!(is_sensitive(&Url::parse(link).unwrap()), "{link}");
         }
         for link in [
             "https://example.com/articles/rust-2024",
             "https://example.com/search?q=clipboard",
+            "https://example.com/watch?v=dQw4w9WgXcQ&t=42",
             "https://example.com/page#section-2",
         ] {
             assert!(!is_sensitive(&Url::parse(link).unwrap()), "{link}");

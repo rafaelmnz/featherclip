@@ -166,6 +166,12 @@ object EdgePanel {
     /** Copies a clip, as tapping it in the app does. */
     fun copy(context: Context, id: Int, kind: String, fingerprint: String) {
         if (kind == "file") return
+        // The panel can be opened without unlocking: private text needs an unlocked phone.
+        val locked = (context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
+        if (locked && kind == "text" && runCatching {
+                Native.obj("clip", "id" to id).optBoolean("private")
+            }.getOrDefault(true)
+        ) return
         val clip = runCatching { Native.obj("use", "id" to id) }.getOrNull() ?: return
         when (kind) {
             "image" -> Native.data("image", "id" to id, "fingerprint" to fingerprint)?.let {

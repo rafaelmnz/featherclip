@@ -40,6 +40,10 @@ pub fn shared_secret(private: &Key, public: &Key) -> Result<Key> {
     dh.set(private);
     let mut out = [0; 32];
     dh.dh(public, &mut out)?;
+    // A low-order public key gives an all-zero result that anyone can compute.
+    if out.iter().fold(0u8, |acc, byte| acc | byte) == 0 {
+        return Err("Invalid device key".into());
+    }
     Ok(out)
 }
 

@@ -1,5 +1,14 @@
 # FeatherClip changelog
 
+## Unreleased
+
+- Private text stays private (and still expires) when the same text arrives from another device, and once private text is deleted or expires nothing derived from it is left behind on this device.
+- Link previews skip more links that carry sign-in tokens or actions (log out, revoke, approve, delete), never follow a secure link to an insecure one, and never look up names that only exist on your local network.
+- Windows: copies that password managers mark as "not for clipboard history" are recognized reliably.
+- Linux: Super+V opens the history a little sooner, and a copy whose app doesn't answer whether it is a password in time is kept as private text instead of ordinary history.
+- Android: private text can't be opened in Edit, the Edge panel needs the phone unlocked to copy private text, one-time codes are no longer read from notifications once the SMS permission is turned off, and nothing is copied to a new phone by Android's phone-to-phone transfer. Settings now describes accurately what happens to sensitive text and what background capture can see.
+- Faster copying with a long history: checking for a repeated copy no longer reads every clip.
+
 ## 0.9.2
 
 - Android 17: Copy one-time codes works again. Android 17 holds back text messages with a code for hours from apps built for it, so codes never reached FeatherClip; now they're copied the moment the text arrives. Codes sent as chat messages in Google Messages (RCS, like Google's own verification codes) are copied too; this needs Settings › Background capture. When a message has other numbers too (the sender's number, an amount, a date, a phone number, a card ending or an order number), only the code is copied, and "promo code" or "zip code" messages are left alone.

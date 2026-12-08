@@ -404,9 +404,22 @@ fn main() -> history::Result<()> {
         [option] if option == "--background" => Some((LaunchMode::Background, "Ping")),
         _ => None,
     };
-    if launch.is_some() {
-        // Must run before any thread, D-Bus connection or window exists.
-        cursor::configure();
+    if let Some((_, command)) = launch {
+        if !cursor::fresh_start() {
+            // A running FeatherClip answers at once: ask it before the pointer setup,
+            // which can take a while (Super+V must open the history without delay).
+            if desktop::send_command(command) {
+                return Ok(());
+            }
+            // Nobody answered, so this process becomes FeatherClip. The pointer setup
+            // must run before any thread exists and D-Bus has started some: start
+            // again, fresh. Only returns if that fails; then go on without the pointer
+            // setup, since threads exist now.
+            cursor::start_fresh(&args);
+        } else {
+            // Must run before any thread, D-Bus connection or window exists.
+            cursor::configure();
+        }
     }
     if launch.is_some_and(|(_, command)| desktop::send_command(command)) {
         return Ok(());

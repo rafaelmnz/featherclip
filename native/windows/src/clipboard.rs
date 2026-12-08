@@ -192,6 +192,13 @@ fn global(bytes: &[u8]) -> history::Result<HGLOBAL> {
 }
 
 /// Size of a clipboard format's data (the clipboard must be open).
+/// `CanIncludeInClipboardHistory` is a DWORD: 0 asks clipboard histories to skip the
+/// content. Only its first four bytes count: `GlobalSize` can report a larger block
+/// whose padding holds anything.
+fn history_excluded(value: &[u8]) -> bool {
+    value.get(..4) == Some(&[0, 0, 0, 0][..])
+}
+
 fn data_size(format: u32) -> Option<usize> {
     let handle = unsafe { GetClipboardData(format) }.ok()?;
     Some(unsafe { GlobalSize(HGLOBAL(handle.0)) })
@@ -284,7 +291,7 @@ fn read(owner: HWND) -> Result<Option<Clip>, String> {
     if has(formats.exclude) || has(formats.viewer_ignore) || has(u32::from(CF_HDROP.0)) || has(formats.file_descriptor) {
         return Ok(None);
     }
-    if has(formats.history) && data(formats.history, 64).is_some_and(|value| value.iter().all(|byte| *byte == 0)) {
+    if has(formats.history) && data(formats.history, 64).is_some_and(|value| history_excluded(&value)) {
         return Ok(None);
     }
     let text_format = u32::from(CF_UNICODETEXT.0);
@@ -441,6 +448,14 @@ fn rgba_to_dib(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_exclusion_reads_only_the_dword() {
+        assert!(history_excluded(&[0, 0, 0, 0]));
+        assert!(history_excluded(&[0, 0, 0, 0, 0xcd, 0xcd, 0xcd, 0xcd]), "padding is ignored");
+        assert!(!history_excluded(&[1, 0, 0, 0]));
+        assert!(!history_excluded(&[0, 0]), "too short to be a DWORD");
+    }
 
     #[test]
     fn dib_round_trip_keeps_pixels_and_orientation() {

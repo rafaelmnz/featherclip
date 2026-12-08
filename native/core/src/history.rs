@@ -472,10 +472,13 @@ impl Store {
         connection.execute_batch(SYNC)?;
         // 0.9.1: the history order has an index, so a page of the history reads only
         // its own rows (and not every image) instead of sorting the whole table.
+        // 0.9.3: the newest clip (checked on every capture) comes from its own index;
+        // without it every row was read, and saved_at sits after the image in each row.
         // Private text indexed by 0.9.0 (edited, or copied again as private) leaves
         // the search index; the history_updated trigger updates FTS.
         connection.execute_batch(
             "CREATE INDEX IF NOT EXISTS history_order ON history(favorite DESC,saved_at DESC,id DESC);
+             CREATE INDEX IF NOT EXISTS history_newest ON history(saved_at DESC,id DESC);
              UPDATE history SET search_text='' WHERE search_text<>''
                  AND uid IN (SELECT uid FROM private_clips);",
         )?;
@@ -773,7 +776,10 @@ impl Store {
             [&uid[..]],
             |row| row.get(0),
         )?;
-        if taken {
+        // Private text gets a random id too: one derived from the text is an unkeyed
+        // hash of it (a short code is quickly recovered from it), and would stay in the
+        // deletion record after the text expires.
+        if taken || private {
             // An edited clip kept the id derived from its original content.
             getrandom::fill(&mut uid)?;
         }
@@ -823,6 +829,9 @@ impl Store {
         }
         let ids: Vec<i32> = expired.iter().map(|(id, _)| *id).collect();
         self.remove_where(&ids, None)?;
+        // secure_delete clears the database pages, but the write-ahead log still holds
+        // the text until it is checkpointed and reset.
+        let _ = self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(expired.into_iter().map(|(_, body)| body).collect())
     }
 
@@ -924,7 +933,9 @@ impl Store {
         Ok(self
             .connection
             .query_row(
-                "SELECT body FROM history WHERE id=?1 AND kind='link' AND hex(fingerprint)=?2",
+                // Never for private text: its address must not be fetched or shown.
+                "SELECT body FROM history WHERE id=?1 AND kind='link' AND hex(fingerprint)=?2
+                 AND NOT EXISTS(SELECT 1 FROM private_clips p WHERE p.uid=history.uid)",
                 params![id, fingerprint],
                 |row| row.get(0),
             )
@@ -1469,6 +1480,14 @@ mod tests {
         assert_eq!(count("SELECT count(*) FROM changes"), 0);
         assert_eq!(count("SELECT count(*) FROM tombstones WHERE local=1"), 2);
         assert_eq!(count("SELECT count(*) FROM tombstones WHERE local=0"), 0);
+        // Nothing derived from the text stays behind: no fingerprint, and a random id.
+        assert_eq!(count("SELECT count(*) FROM tombstones WHERE fingerprint<>zeroblob(32)"), 0);
+        for code in ["123456", "654321"] {
+            let derived = clip_uid(Kind::Text, &text_fingerprint(code));
+            let found: i64 = store.connection.query_row(
+                "SELECT count(*) FROM tombstones WHERE uid=?1", [&derived[..]], |row| row.get(0))?;
+            assert_eq!(found, 0, "{code}");
+        }
 
         // Received from a peer (local=2): the deletion syncs.
         store.capture(&Clip::text("from a peer".into()))?;
@@ -1533,6 +1552,22 @@ mod tests {
             .collect::<rusqlite::Result<_>>()?;
         let plan = plan.join("\n");
         assert!(plan.contains("history_order"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        Ok(())
+    }
+
+    /// The newest-clip check on every capture reads one index entry, not every row.
+    #[test]
+    fn newest_clip_uses_its_index() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("history.sqlite3"))?;
+        let plan: Vec<String> = store
+            .connection
+            .prepare("EXPLAIN QUERY PLAN SELECT id FROM history ORDER BY saved_at DESC,id DESC LIMIT 1")?
+            .query_map([], |row| row.get::<_, String>(3))?
+            .collect::<rusqlite::Result<_>>()?;
+        let plan = plan.join("\n");
+        assert!(plan.contains("history_newest"), "{plan}");
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
         Ok(())
     }
