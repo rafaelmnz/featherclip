@@ -5,8 +5,10 @@
 # "FeatherClip Dev" certificate, which keeps Accessibility permission across builds).
 # Developer ID signing and notarization need the owner's Apple account: not done here.
 set -euo pipefail
-# The owner's machine sets its toolchain paths here; elsewhere they come from the environment.
-if [ -f "$HOME/Claude AI/env.sh" ]; then source "$HOME/Claude AI/env.sh"; fi
+# Toolchain paths: $FEATHERCLIP_ENV, or the owner's machine's env file; elsewhere they come
+# from the environment.
+env_file="${FEATHERCLIP_ENV:-/Volumes/980 Pro/Applications/AI/env.sh}"
+if [ -f "$env_file" ]; then source "$env_file"; fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 identity="${FEATHERCLIP_SIGN_IDENTITY:-FeatherClip Dev}"
 cd "$root/native"
