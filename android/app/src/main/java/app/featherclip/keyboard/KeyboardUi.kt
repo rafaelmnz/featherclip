@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -275,6 +277,25 @@ private fun preview(item: ClipItem): String = when {
 private suspend fun AwaitPointerEventScope.upWithin(ms: Long): Boolean? =
     withTimeoutOrNull(ms) { waitForUpOrCancellation() != null }
 
+private enum class Press { Up, Cancel, Hold, Drag }
+
+/** How a press goes: lifted, cancelled, held for [hold] ms, or slid sideways past [slop]. */
+private suspend fun AwaitPointerEventScope.press(id: PointerId, start: Offset, hold: Long, slop: Float): Press =
+    withTimeoutOrNull(hold) {
+        var result: Press? = null
+        while (result == null) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == id }
+            result = when {
+                change == null -> Press.Cancel
+                !change.pressed -> Press.Up.also { change.consume() }
+                kotlin.math.abs(change.position.x - start.x) > slop -> Press.Drag
+                else -> null
+            }
+        }
+        result
+    } ?: Press.Hold
+
 @Composable
 private fun KeyGrid(rows: List<List<Key>>, ui: KeyboardState, kb: FeatherKeyboard, modifier: Modifier) {
     val fc = LocalFc.current
@@ -349,17 +370,43 @@ private fun KeyCell(
     var cellWidth by remember { mutableStateOf(0f) }
     val upper = ui.shift != Shift.Off && ui.pad == Pad.Letters && key.label.length == 1 && key.label[0].isLetter()
     val label = if (upper) key.label.uppercase() else key.label
-    val step = with(density) { 9.dp.toPx() }
-    val slop = with(density) { 14.dp.toPx() }
+    val step = with(density) { 8.dp.toPx() }
+    val slop = with(density) { 12.dp.toPx() }
+    val keySlop = with(density) { 22.dp.toPx() }
+    // Read inside the gesture, which outlives recompositions (restarting it would drop a key
+    // pressed while another letter changes Shift).
+    val currentUpper by rememberUpdatedState(upper)
+    val currentLabel by rememberUpdatedState(label)
+    val currentGridWidth by rememberUpdatedState(gridWidth)
 
     Box(
         modifier
             .onGloballyPositioned { position = it.positionInRoot() - origin; cellWidth = it.size.width.toFloat() }
-            .pointerInput(key, upper, ui.panel) {
+            .pointerInput(key) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     kb.feedback()
+
+                    /** The keyboard as a touchpad until the finger lifts (Settings: from any key). */
+                    suspend fun AwaitPointerEventScope.touchpad(start: Offset) {
+                        show(null)
+                        kb.trackpad(true)
+                        kb.feedback()
+                        val lineStep = with(density) { ui.keyHeight.dp.toPx() }
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            kb.trackTo(
+                                ((change.position.x - start.x) / step).toInt(),
+                                ((change.position.y - start.y) / lineStep).toInt(),
+                            )
+                            if (!change.pressed) break
+                        }
+                        kb.trackpad(false)
+                    }
+
                     when (key.action) {
                         Action.Shift -> {
                             kb.onKey(Action.Shift)
@@ -376,69 +423,34 @@ private fun KeyCell(
                                 }
                             }
                         }
-                        Action.Space -> {
-                            // Hold or drag the space bar: the whole keyboard becomes a touchpad
-                            // that moves the cursor (left and right, and up and down by lines).
-                            val lineStep = with(density) { (ui.keyHeight * 0.6f).dp.toPx() }
-                            var tracking = false
-                            var stepsX = 0
-                            var stepsY = 0
-                            var done = false
-                            when (upWithin(ui.holdDelay + 100)) {
-                                true -> { kb.onKey(Action.Space); done = true }
-                                false -> done = true
-                                null -> { tracking = true; kb.trackpad(true); kb.feedback() }
-                            }
-                            while (!done) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                change.consume()
-                                val dx = change.position.x - down.position.x
-                                val dy = change.position.y - down.position.y
-                                if (!tracking && kotlin.math.abs(dx) > slop) {
-                                    tracking = true
-                                    kb.trackpad(true)
-                                    kb.feedback()
-                                }
-                                if (tracking) {
-                                    val x = (dx / step).toInt()
-                                    val y = (dy / lineStep).toInt()
-                                    kb.moveCursor(x - stepsX)
-                                    kb.moveLines(y - stepsY)
-                                    stepsX = x
-                                    stepsY = y
-                                }
-                                if (!change.pressed) {
-                                    if (!tracking) kb.onKey(Action.Space)
-                                    done = true
-                                }
-                            }
-                            if (tracking) kb.trackpad(false)
+                        Action.Space -> when (press(down.id, down.position, ui.holdDelay + 100, slop)) {
+                            Press.Up -> kb.onKey(Action.Space)
+                            Press.Cancel -> {}
+                            // Hold or slide the space bar: move the cursor.
+                            Press.Hold, Press.Drag -> touchpad(down.position)
                         }
                         else -> {
-                            val previewable = key.action is Action.Text && key.label.isNotBlank() &&
-                                key.label.length <= 2 && !key.function
-                            if (previewable && ui.preview) show(Bubble(position.x, position.y, cellWidth, listOf(label), 0))
-                            val result = upWithin(if (key.more.isEmpty()) 10_000 else ui.holdDelay)
                             val typed = (key.action as? Action.Text)?.text
+                            val letter = typed != null && !key.function && key.label.isNotBlank()
+                            val previewable = letter && key.label.length <= 2
+                            if (previewable && ui.preview) show(Bubble(position.x, position.y, cellWidth, listOf(currentLabel), 0))
+                            fun commit() = if (typed != null) kb.type(typed) else kb.onKey(key.action)
+                            // Sliding sideways from a letter moves the cursor, like the space bar.
+                            val result = press(down.id, down.position, if (key.more.isEmpty()) 60_000 else ui.holdDelay, if (letter) keySlop else Float.MAX_VALUE)
                             when (result) {
-                                true -> {
-                                    show(null)
-                                    if (typed != null) kb.type(typed) else kb.onKey(key.action)
-                                }
-                                false -> show(null)
-                                null -> if (key.more.isEmpty()) {
+                                Press.Up -> { show(null); commit() }
+                                Press.Cancel -> show(null)
+                                Press.Drag -> touchpad(down.position)
+                                Press.Hold -> if (key.more.isEmpty()) {
                                     val up = waitForUpOrCancellation()
                                     show(null)
-                                    if (up != null) {
-                                        if (typed != null) kb.type(typed) else kb.onKey(key.action)
-                                    }
+                                    if (up != null) commit()
                                 } else {
                                     // Long press: choose among the key's other characters by sliding.
-                                    val options = key.more.map { if (upper) it.uppercase() else it }
-                                    val width = minOf(cellWidth, gridWidth / options.size)
+                                    val options = key.more.map { if (currentUpper) it.uppercase() else it }
+                                    val width = minOf(cellWidth, currentGridWidth / options.size)
                                     val left = (position.x + cellWidth / 2 - width / 2)
-                                        .coerceIn(0f, (gridWidth - width * options.size).coerceAtLeast(0f))
+                                        .coerceIn(0f, (currentGridWidth - width * options.size).coerceAtLeast(0f))
                                     var selected = 0
                                     show(Bubble(left, position.y, width, options, selected))
                                     kb.feedback()

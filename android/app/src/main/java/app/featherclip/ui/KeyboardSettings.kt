@@ -105,6 +105,10 @@ fun KeyboardPage(state: AppState) {
                 Trail.Toggle(flag(FeatherKeyboard.HINTS, false)) { set(FeatherKeyboard.HINTS, it) },
             ),
             SRow(
+                "Theme", "palette", "blue", "System follows the phone's dark mode",
+                Trail.Choice(listOf("Light", "System", "Dark"), number(FeatherKeyboard.THEME, 1)) { setNumber(FeatherKeyboard.THEME, it) },
+            ),
+            SRow(
                 "Keyboard height", "up", "purple", null,
                 Trail.Choice(listOf("Low", "Normal", "Tall"), number(FeatherKeyboard.HEIGHT, 1)) { setNumber(FeatherKeyboard.HEIGHT, it) },
             ),

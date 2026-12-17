@@ -164,6 +164,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
     override fun onStartInputView(editor: EditorInfo, restarting: Boolean) {
         super.onStartInputView(editor, restarting)
         info = editor
+        cursor = editor.initialSelEnd
         word.clear()
         undo = null
         pickedSpace = false
@@ -219,6 +220,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        cursor = newSelEnd
         // The cursor moved away from the word being typed (a tap in the text): leave it as it is.
         if (word.isNotEmpty() && (newSelStart != newSelEnd || candidatesEnd != newSelEnd || candidatesStart < 0)) {
             currentInputConnection?.finishComposingText()
@@ -249,10 +251,10 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         ui.oneHanded = prefs.getString(ONE_HANDED, "off") ?: "off"
         emojiSuggestions = prefs.getBoolean(SUGGEST_EMOJI, true)
         shortcuts = shortcuts(this)
-        val mode = runCatching { Native.obj("preferences").optString("theme-mode", "1") }.getOrDefault("1")
-        ui.dark = when (mode) {
-            "0" -> false
-            "2" -> true
+        // Settings › Keyboard › Theme: follows the phone's dark mode unless set otherwise.
+        ui.dark = when (prefs.getInt(THEME, 1)) {
+            0 -> false
+            2 -> true
             else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         }
     }
@@ -578,33 +580,83 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         worker.execute { Characters.remember(this, symbol, glyph) }
     }
 
-    /** Moves the cursor by [steps] characters (dragging along the space bar). */
-    fun moveCursor(steps: Int) {
-        if (steps == 0) return
-        if (word.isNotEmpty()) {
-            currentInputConnection?.finishComposingText()
-            word.clear()
-            clearSuggestions()
-        }
-        val key = if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
-        repeat(kotlin.math.abs(steps)) { sendDownUpKeyEvents(key) }
-    }
+    // ----- Touchpad (hold or slide the space bar, or slide sideways from a letter) --------------
 
-    /** Moves the cursor up or down by [lines] (the touchpad, dragged vertically). */
-    fun moveLines(lines: Int) {
-        if (lines == 0) return
-        val key = if (lines < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
-        repeat(kotlin.math.abs(lines)) { sendDownUpKeyEvents(key) }
-    }
+    /** Cursor position as the editor last reported it. */
+    private var cursor = -1
+    private var track: Track? = null
+    private var lastFallback = 0 to 0
+
+    /** A touchpad drag: the cursor it started from, how far it can go, and the drag's last steps. */
+    private class Track(var base: Int, var min: Int, var max: Int, var x: Int, var y: Int, var offsetX: Int, var rebase: Boolean)
 
     fun trackpad(on: Boolean) {
-        if (on && word.isNotEmpty()) {
-            currentInputConnection?.finishComposingText()
-            word.clear()
-            clearSuggestions()
+        if (on) {
+            if (word.isNotEmpty()) {
+                currentInputConnection?.finishComposingText()
+                word.clear()
+                clearSuggestions()
+            }
+            undo = null
+            pickedSpace = false
+            lastFallback = 0 to 0
+            track = newTrack(0)
+        } else {
+            track = null
+            updateShift()
         }
         ui.trackpad = on
-        if (!on) updateShift()
+    }
+
+    private fun newTrack(offsetX: Int): Track? {
+        val ic = currentInputConnection ?: return null
+        if (cursor < 0) return null
+        val before = ic.getTextBeforeCursor(TRACK_LIMIT, 0)?.length ?: return null
+        val after = ic.getTextAfterCursor(TRACK_LIMIT, 0)?.length ?: return null
+        return Track(cursor, cursor - before, cursor + after, offsetX, 0, offsetX, false)
+    }
+
+    /**
+     * The finger is [x] character steps and [y] lines from where the drag started. Sideways
+     * moves set the selection directly (smooth, no key events); up and down go through the
+     * arrow keys, after which sideways moves start again from wherever the cursor landed.
+     */
+    fun trackTo(x: Int, y: Int) {
+        val ic = currentInputConnection ?: return
+        val t = track
+        if (t == null) {
+            // The editor doesn't share its text: arrow keys instead.
+            moveKeys(x - lastFallback.first, y - lastFallback.second)
+            lastFallback = x to y
+            return
+        }
+        if (y != t.y) {
+            moveKeys(0, y - t.y)
+            t.y = y
+            t.rebase = true
+            t.offsetX = x
+            t.x = x
+            return
+        }
+        if (x == t.x) return
+        if (t.rebase) {
+            newTrack(t.offsetX)?.let { fresh ->
+                t.base = fresh.base
+                t.min = fresh.min
+                t.max = fresh.max
+            }
+            t.rebase = false
+        }
+        t.x = x
+        val target = (t.base + (x - t.offsetX)).coerceIn(t.min, t.max)
+        ic.setSelection(target, target)
+    }
+
+    private fun moveKeys(dx: Int, dy: Int) {
+        val horizontal = if (dx < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+        repeat(kotlin.math.abs(dx)) { sendDownUpKeyEvents(horizontal) }
+        val vertical = if (dy < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
+        repeat(kotlin.math.abs(dy)) { sendDownUpKeyEvents(vertical) }
     }
 
     fun openSettings() {
@@ -835,6 +887,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         const val SOUND = "sound"
         const val LANGUAGES = "languages"
         const val HINTS = "symbol-hints"
+        const val THEME = "theme"
         const val PREVIEW = "key-preview"
         const val HOLD_DELAY = "hold-delay"
         const val BACKSPACE_SPEED = "backspace-speed"
@@ -858,6 +911,8 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(SHORTCUTS, json.toString()).apply()
         }
         private const val LATEST_SECONDS = 180L
+        /** How much text around the cursor the touchpad looks at. */
+        private const val TRACK_LIMIT = 100_000
 
         private val PASSWORDS = setOf(
             InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
