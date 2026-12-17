@@ -36,11 +36,23 @@ object Layouts {
 
     private const val TOP = "qwertyuiop"
 
-    private fun letter(c: Char): Key {
+    /** The symbol each letter offers first on long press (and shows in its corner, if asked). */
+    private val SYMBOLS = mapOf(
+        'a' to "@", 's' to "#", 'd' to "$", 'f' to "_", 'g' to "&", 'h' to "-", 'j' to "+", 'k' to "(", 'l' to ")",
+        'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":", 'b' to ";", 'n' to "!", 'm' to "?",
+    )
+    /** With the number row on, the top row offers symbols instead of digits. */
+    private val TOP_SYMBOLS = mapOf(
+        'q' to "%", 'w' to "^", 'e' to "~", 'r' to "|", 't' to "[", 'y' to "]", 'u' to "<", 'i' to ">", 'o' to "{", 'p' to "}",
+    )
+
+    private fun letter(c: Char, numberRow: Boolean, hints: Boolean): Key {
         val s = c.toString()
-        val digit = TOP.indexOf(c).takeIf { it >= 0 }?.let { ((it + 1) % 10).toString() }
-        val more = listOfNotNull(digit) + ACCENTS[s].orEmpty()
-        return Key(s, more = more, hint = digit)
+        val digit = TOP.indexOf(c).takeIf { it >= 0 && !numberRow }?.let { ((it + 1) % 10).toString() }
+        val symbol = digit ?: (if (numberRow) TOP_SYMBOLS[c] else null) ?: SYMBOLS[c]
+        val more = listOfNotNull(symbol) + ACCENTS[s].orEmpty()
+        // Digits are always hinted; the other symbols only with Settings › Keyboard › Symbols on keys.
+        return Key(s, more = more, hint = if (digit != null || hints) symbol else null)
     }
 
     private val PERIOD_MORE = listOf("?", "!", ",", "'", "\"", "-", ":", ";", "…", "@", "#", "/")
@@ -55,12 +67,12 @@ object Layouts {
     )
 
     /** Letters, with the bottom row's comma and period swapped for "@" and ".com" in email fields. */
-    fun letters(numberRow: Boolean, email: Boolean, url: Boolean): List<List<Key>> {
+    fun letters(numberRow: Boolean, email: Boolean, url: Boolean, hints: Boolean = false): List<List<Key>> {
         val rows = ArrayList<List<Key>>()
         if (numberRow) rows += "1234567890".map { Key(it.toString()) }
-        rows += TOP.map(::letter)
-        rows += "asdfghjkl".map(::letter)
-        rows += listOf(Key("shift", Action.Shift, 1.5f, function = true)) + "zxcvbnm".map(::letter) +
+        rows += TOP.map { letter(it, numberRow, hints) }
+        rows += "asdfghjkl".map { letter(it, numberRow, hints) }
+        rows += listOf(Key("shift", Action.Shift, 1.5f, function = true)) + "zxcvbnm".map { letter(it, numberRow, hints) } +
             Key("backspace", Action.Backspace, 1.5f, function = true)
         rows += when {
             email -> bottom(comma = "@", domains = true)

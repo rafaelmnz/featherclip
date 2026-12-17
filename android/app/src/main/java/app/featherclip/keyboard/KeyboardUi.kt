@@ -56,6 +56,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -75,8 +76,8 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private val TOOLBAR = 46.dp
-private val KEY = 54.dp
 private val STRIP = 46.dp
+private val FILTERS = listOf("all" to "All", "pinned" to "Pinned", "text" to "Text", "link" to "Links", "image" to "Images")
 
 /** A key's long-press choices, or the enlarged letter shown while a key is held. */
 private class Bubble(val x: Float, val y: Float, val keyWidth: Float, val options: List<String>, val selected: Int)
@@ -86,16 +87,17 @@ fun KeyboardUi(ui: KeyboardState, kb: FeatherKeyboard) {
     FeatherTheme(ui.dark) {
         val fc = LocalFc.current
         val rowsTall = if (ui.numberRow) 5 else 4
-        val height = KEY * rowsTall
+        val height = ui.keyHeight.dp * rowsTall
         Column(
             Modifier.fillMaxWidth().background(fc.sidebar).windowInsetsPadding(WindowInsets.navigationBars),
         ) {
             Toolbar(ui, kb)
             Box(Modifier.fillMaxWidth().height(height)) {
                 when (ui.panel) {
-                    Panel.Keys -> KeyGrid(rowsFor(ui), ui, kb, Modifier.fillMaxSize())
+                    Panel.Keys -> OneHanded(ui, kb) { KeyGrid(rowsFor(ui), ui, kb, Modifier.fillMaxSize()) }
                     Panel.Emoji -> EmojiPanel(ui, kb)
                     Panel.Clipboard -> ClipPanel(ui, kb)
+                    Panel.Edit -> EditPanel(ui, kb)
                     Panel.Search -> Column(Modifier.fillMaxSize()) {
                         SearchResults(ui, kb)
                         KeyGrid(Layouts.letters(false, false, false), ui, kb, Modifier.fillMaxWidth().weight(1f))
@@ -107,7 +109,7 @@ fun KeyboardUi(ui: KeyboardState, kb: FeatherKeyboard) {
 }
 
 private fun rowsFor(ui: KeyboardState): List<List<Key>> = when (ui.pad) {
-    Pad.Letters -> Layouts.letters(ui.numberRow, ui.email, ui.url)
+    Pad.Letters -> Layouts.letters(ui.numberRow, ui.email, ui.url, ui.hints)
     Pad.Symbols -> Layouts.symbols()
     Pad.More -> Layouts.more()
     Pad.Numbers -> Layouts.numbers(phone = false)
@@ -135,9 +137,12 @@ private fun Toolbar(ui: KeyboardState, kb: FeatherKeyboard) {
         when (ui.panel) {
             Panel.Clipboard -> {
                 ToolIcon(R.drawable.ic_kb_keyboard, fc.muted) { kb.closePanel() }
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Choice("All", !ui.pinnedOnly) { ui.pinnedOnly = false; kb.loadClips() }
-                    Choice("Pinned", ui.pinnedOnly) { ui.pinnedOnly = true; kb.loadClips() }
+                LazyRow(
+                    Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(FILTERS) { (key, label) ->
+                        Choice(label, ui.clipFilter == key) { ui.clipFilter = key; kb.loadClips() }
+                    }
                 }
                 ToolIcon(R.drawable.ic_search, fc.muted) { kb.openSearch() }
                 ToolIcon(R.drawable.ic_settings, fc.muted) { kb.openSettings() }
@@ -162,6 +167,17 @@ private fun Toolbar(ui: KeyboardState, kb: FeatherKeyboard) {
                         notice != null -> T(notice, 13.sp, color = fc.text, maxLines = 2, lineHeight = 16.sp)
                         ui.suggestions.isNotEmpty() -> Suggestions(ui, kb)
                         latest != null -> LatestClip(latest, kb)
+                        // Nothing to suggest: the tools.
+                        else -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                            ToolIcon(R.drawable.ic_kb_emoji, fc.muted) { kb.openEmoji() }
+                            ToolIcon(R.drawable.ic_kb_cursor, if (ui.panel == Panel.Edit) fc.primary else fc.muted) {
+                                if (ui.panel == Panel.Edit) kb.closePanel() else kb.openEdit()
+                            }
+                            ToolIcon(R.drawable.ic_kb_mic, fc.muted) { kb.voiceInput() }
+                            ToolIcon(R.drawable.ic_kb_onehand, if (ui.oneHanded != "off") fc.primary else fc.muted) {
+                                kb.setOneHanded(if (ui.oneHanded == "off") "right" else "off")
+                            }
+                        }
                     }
                 }
                 if (ui.switchKey) ToolIcon(R.drawable.ic_kb_keyboard, fc.muted, onLongClick = { kb.pickKeyboard() }) { kb.switchKeyboard() }
@@ -199,10 +215,10 @@ private fun Suggestions(ui: KeyboardState, kb: FeatherKeyboard) {
                 contentAlignment = Alignment.Center,
             ) {
                 if (index != null) {
-                    val chosen = index == ui.correction
+                    val chosen = index == ui.correction || index == ui.shortcutSlot
                     val text = if (index == 0 && ui.correction > 0) "\u201C${words[0]}\u201D" else words[index]
                     T(
-                        text, 16.sp, if (chosen) FontWeight.Bold else FontWeight.Normal,
+                        text, if (index == ui.emojiSlot) 22.sp else 16.sp, if (chosen) FontWeight.Bold else FontWeight.Normal,
                         if (chosen) fc.primary else fc.text, maxLines = 1,
                     )
                 }
@@ -236,7 +252,7 @@ private fun iconFor(item: ClipItem) = when {
 }
 
 private fun preview(item: ClipItem): String = when {
-    item.private -> "Private text"
+    item.private -> "Paste code or password"
     item.kind == "image" -> "Image · ${item.width}×${item.height}"
     else -> item.text.trim().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ").take(200)
 }
@@ -327,10 +343,11 @@ private fun KeyCell(
                         Action.Backspace -> {
                             kb.backspace()
                             if (upWithin(400) == null) {
-                                var delay = 70L
+                                val (first, fastest) = ui.backspaceRepeat
+                                var delay = first
                                 while (upWithin(delay) == null) {
                                     kb.backspace()
-                                    delay = (delay - 4).coerceAtLeast(35)
+                                    delay = (delay - 4).coerceAtLeast(fastest)
                                 }
                             }
                         }
@@ -370,8 +387,8 @@ private fun KeyCell(
                         else -> {
                             val previewable = key.action is Action.Text && key.label.isNotBlank() &&
                                 key.label.length <= 2 && !key.function
-                            if (previewable) show(Bubble(position.x, position.y, cellWidth, listOf(label), 0))
-                            val result = upWithin(if (key.more.isEmpty()) 10_000 else 380)
+                            if (previewable && ui.preview) show(Bubble(position.x, position.y, cellWidth, listOf(label), 0))
+                            val result = upWithin(if (key.more.isEmpty()) 10_000 else ui.holdDelay)
                             val typed = (key.action as? Action.Text)?.text
                             when (result) {
                                 true -> {
@@ -489,7 +506,7 @@ private fun EmojiPanel(ui: KeyboardState, kb: FeatherKeyboard) {
                     Key("backspace", Action.Backspace, 1.5f, function = true),
                 ),
             ),
-            ui, kb, Modifier.fillMaxWidth().height(KEY),
+            ui, kb, Modifier.fillMaxWidth().height(ui.keyHeight.dp),
         )
     }
 }
@@ -501,12 +518,13 @@ private fun ClipPanel(ui: KeyboardState, kb: FeatherKeyboard) {
     val fc = LocalFc.current
     if (ui.clipsLoaded && ui.clips.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            T(if (ui.pinnedOnly) "No pinned clips" else "Nothing copied yet", 15.sp, color = fc.muted)
+            T(if (ui.clipFilter == "pinned") "No pinned clips" else "Nothing here yet", 15.sp, color = fc.muted)
         }
         return
     }
     LazyVerticalGrid(
-        GridCells.Fixed(2),
+        // Three columns on a phone (or a folded Fold), five on wider screens.
+        GridCells.Fixed(if (LocalConfiguration.current.screenWidthDp >= 600) 5 else 3),
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -522,7 +540,7 @@ private fun ClipCard(item: ClipItem, kb: FeatherKeyboard) {
     val fc = LocalFc.current
     var menu by remember(item.id) { mutableStateOf(false) }
     Box(
-        Modifier.fillMaxWidth().height(84.dp).clip(RoundedCornerShape(14.dp)).background(fc.surface)
+        Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(14.dp)).background(fc.surface)
             .combinedClickable(onClick = { if (menu) menu = false else kb.paste(item) }, onLongClick = { menu = true }),
     ) {
         if (item.kind == "image") {
@@ -601,6 +619,89 @@ private fun SearchResults(ui: KeyboardState, kb: FeatherKeyboard) {
                     }
                 }
             }
+        }
+    }
+}
+
+// ----- One-handed and text editing --------------------------------------------------------------
+
+/** One-handed mode: the keys shrink to one side, with buttons to switch sides or go back. */
+@Composable
+private fun OneHanded(ui: KeyboardState, kb: FeatherKeyboard, keys: @Composable () -> Unit) {
+    val fc = LocalFc.current
+    if (ui.oneHanded == "off") {
+        keys()
+        return
+    }
+    Row(Modifier.fillMaxSize()) {
+        @Composable
+        fun Side() = Column(
+            Modifier.weight(0.16f).fillMaxHeight(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            ToolIcon(R.drawable.ic_kb_expand, fc.muted) { kb.setOneHanded("off") }
+            ToolIcon(if (ui.oneHanded == "right") R.drawable.ic_kb_previous else R.drawable.ic_kb_go, fc.muted) {
+                kb.setOneHanded(if (ui.oneHanded == "right") "left" else "right")
+            }
+        }
+        if (ui.oneHanded == "right") Side()
+        Box(Modifier.weight(0.84f).fillMaxHeight()) { keys() }
+        if (ui.oneHanded == "left") Side()
+    }
+}
+
+@Composable
+private fun EditPanel(ui: KeyboardState, kb: FeatherKeyboard) {
+    val fc = LocalFc.current
+    @Composable
+    fun RowScope.Button(label: String?, icon: Int?, on: Boolean = false, weight: Float = 1f, repeat: Boolean = false, onClick: () -> Unit) {
+        Box(
+            Modifier.weight(weight).fillMaxHeight().padding(3.dp).clip(RoundedCornerShape(10.dp))
+                .background(if (on) fc.sel else fc.surface)
+                .pointerInput(onClick) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false).consume()
+                        kb.feedback()
+                        onClick()
+                        if (repeat && upWithin(400) == null) {
+                            while (upWithin(60) == null) onClick()
+                        } else {
+                            waitForUpOrCancellation()
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (icon != null) Icon(painterResource(icon), null, tint = if (on) fc.onSel else fc.text, modifier = Modifier.size(22.dp))
+            else T(label.orEmpty(), 14.sp, FontWeight.SemiBold, if (on) fc.onSel else fc.text, maxLines = 1)
+        }
+    }
+    val KEYCODE_LEFT = android.view.KeyEvent.KEYCODE_DPAD_LEFT
+    val KEYCODE_RIGHT = android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+    Column(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp)) {
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+            Button("Home", null) { kb.editKey(android.view.KeyEvent.KEYCODE_MOVE_HOME) }
+            Button(null, R.drawable.ic_up, repeat = true) { kb.editKey(android.view.KeyEvent.KEYCODE_DPAD_UP) }
+            Button("End", null) { kb.editKey(android.view.KeyEvent.KEYCODE_MOVE_END) }
+            Button("Select all", null) { kb.editAction(android.R.id.selectAll) }
+        }
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+            Button(null, R.drawable.ic_kb_previous, repeat = true) { kb.editKey(KEYCODE_LEFT) }
+            Button(if (ui.selecting) "Selecting" else "Select", null, on = ui.selecting) { ui.selecting = !ui.selecting }
+            Button(null, R.drawable.ic_kb_go, repeat = true) { kb.editKey(KEYCODE_RIGHT) }
+            Button("Copy", null) { kb.editAction(android.R.id.copy) }
+        }
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+            Spacer(Modifier.weight(1f))
+            Button(null, R.drawable.ic_down, repeat = true) { kb.editKey(android.view.KeyEvent.KEYCODE_DPAD_DOWN) }
+            Spacer(Modifier.weight(1f))
+            Button("Cut", null) { kb.editAction(android.R.id.cut) }
+        }
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+            Button("ABC", null, weight = 1.5f) { kb.closePanel() }
+            Button(null, R.drawable.ic_kb_backspace, weight = 1.5f, repeat = true) { kb.backspace() }
+            Button("Paste", null) { kb.editAction(android.R.id.paste) }
         }
     }
 }

@@ -39,7 +39,7 @@ import java.text.BreakIterator
 import java.util.concurrent.Executors
 
 enum class Shift { Off, Once, Locked }
-enum class Panel { Keys, Emoji, Clipboard, Search }
+enum class Panel { Keys, Emoji, Clipboard, Search, Edit }
 enum class Enter { Newline, Go, Search, Send, Next, Previous, Done }
 
 /** Everything the keyboard's UI shows; changed on the main thread only. */
@@ -58,11 +58,26 @@ class KeyboardState {
     var latest by mutableStateOf<ClipItem?>(null)
     var clips by mutableStateOf(emptyList<ClipItem>())
     var clipsLoaded by mutableStateOf(false)
-    var pinnedOnly by mutableStateOf(false)
+    /** Clipboard panel filter: all, pinned, text, link or image. */
+    var clipFilter by mutableStateOf("all")
     var query by mutableStateOf("")
     var notice by mutableStateOf<String?>(null)
     var switchKey by mutableStateOf(false)
     var spaceLabel by mutableStateOf("")
+    /** Index in [suggestions] of an emoji suggestion, or -1. */
+    var emojiSlot by mutableStateOf(-1)
+    /** Index in [suggestions] of a text shortcut's phrase, or -1. */
+    var shortcutSlot by mutableStateOf(-1)
+    var hints by mutableStateOf(false)
+    var preview by mutableStateOf(true)
+    var holdDelay by mutableStateOf(300L)
+    /** First and fastest backspace repeat intervals, in milliseconds. */
+    var backspaceRepeat by mutableStateOf(70L to 35L)
+    var keyHeight by mutableStateOf(54)
+    /** Off, left or right. */
+    var oneHanded by mutableStateOf("off")
+    /** Text editing panel: arrows extend the selection. */
+    var selecting by mutableStateOf(false)
 }
 
 /**
@@ -101,6 +116,8 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private var haptics = true
     private var sound = false
     private var dismissedLatest = -1
+    private var emojiSuggestions = true
+    private var shortcuts: Map<String, String> = emptyMap()
 
     private class Undo(val typed: String, val corrected: String, var separator: String)
 
@@ -187,6 +204,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         word.clear()
         clearSuggestions()
         if (ui.panel == Panel.Search) ui.panel = Panel.Clipboard
+        if (ui.panel == Panel.Edit) ui.panel = Panel.Keys
     }
 
     override fun onUpdateSelection(
@@ -207,6 +225,22 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private fun readSettings() {
         haptics = prefs.getBoolean(HAPTICS, true)
         sound = prefs.getBoolean(SOUND, false)
+        ui.hints = prefs.getBoolean(HINTS, false)
+        ui.preview = prefs.getBoolean(PREVIEW, true)
+        ui.holdDelay = prefs.getInt(HOLD_DELAY, 300).toLong()
+        ui.backspaceRepeat = when (prefs.getInt(BACKSPACE_SPEED, 1)) {
+            0 -> 110L to 60L
+            2 -> 45L to 20L
+            else -> 70L to 35L
+        }
+        ui.keyHeight = when (prefs.getInt(HEIGHT, 1)) {
+            0 -> 48
+            2 -> 60
+            else -> 54
+        }
+        ui.oneHanded = prefs.getString(ONE_HANDED, "off") ?: "off"
+        emojiSuggestions = prefs.getBoolean(SUGGEST_EMOJI, true)
+        shortcuts = shortcuts(this)
         val mode = runCatching { Native.obj("preferences").optString("theme-mode", "1") }.getOrDefault("1")
         ui.dark = when (mode) {
             "0" -> false
@@ -462,7 +496,14 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val choice = ui.suggestions.getOrNull(index) ?: return
         if (index == 0 && choice == word.toString()) dictionary?.let { d -> worker.execute { d.learn(choice) } }
         ic.beginBatchEdit()
-        ic.commitText(choice, 1)
+        if (index == ui.emojiSlot) {
+            // The word stays (corrected, as space would), followed by the emoji.
+            val corrected = ui.suggestions.getOrNull(ui.correction)?.takeIf { ui.correction >= 0 }
+            ic.commitText(corrected ?: word.toString(), 1)
+            ic.commitText(" $choice", 1)
+        } else {
+            ic.commitText(choice, 1)
+        }
         ic.commitText(" ", 1)
         ic.endBatchEdit()
         word.clear()
@@ -477,10 +518,22 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val dictionary = dictionary ?: return
         worker.execute {
             val result = dictionary.suggest(typed)
+            var list = result.suggestions
+            // A text shortcut's phrase goes in the middle.
+            val phrase = shortcuts[typed.lowercase()]
+            if (phrase != null) list = (listOf(typed, phrase) + list.drop(1)).distinct().take(3)
+            val emoji = if (emojiSuggestions) {
+                EmojiWords.forWord(typed) ?: result.correction?.let { EmojiWords.forWord(it) }
+            } else {
+                null
+            }
+            if (emoji != null) list = (list.take(2) + emoji)
             main.post {
                 if (word.toString() != typed) return@post
-                ui.suggestions = result.suggestions
-                ui.correction = if (autocorrect && result.correction != null) result.suggestions.indexOf(result.correction) else -1
+                ui.suggestions = list
+                ui.correction = if (autocorrect && result.correction != null && phrase == null) list.indexOf(result.correction) else -1
+                ui.emojiSlot = if (emoji != null) list.lastIndex else -1
+                ui.shortcutSlot = if (phrase != null) list.indexOf(phrase) else -1
             }
         }
     }
@@ -488,6 +541,8 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private fun clearSuggestions() {
         ui.suggestions = emptyList()
         ui.correction = -1
+        ui.emojiSlot = -1
+        ui.shortcutSlot = -1
     }
 
     // ----- Emoji ------------------------------------------------------------------------------
@@ -529,6 +584,49 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtra(app.featherclip.MainActivity.EXTRA_SCREEN, "Keyboard")
         runCatching { startActivity(intent) }
+    }
+
+    // ----- Toolbar tools ----------------------------------------------------------------------
+
+    /** Hands over to the phone's voice typing (Google or Samsung), which comes back by itself. */
+    fun voiceInput() {
+        commitWord(correct = false)
+        val imm = getSystemService(InputMethodManager::class.java)
+        val voice = imm.enabledInputMethodList.firstNotNullOfOrNull { method ->
+            imm.getEnabledInputMethodSubtypeList(method, true).firstOrNull { it.mode == "voice" }?.let { method to it }
+        }
+        if (voice == null) {
+            notice("No voice typing is turned on. Turn on Google voice typing in Settings › Keyboard list.")
+            return
+        }
+        runCatching { switchInputMethod(voice.first.id, voice.second) }
+            .onFailure { notice("Voice typing didn't start") }
+    }
+
+    fun openEdit() {
+        commitWord(correct = false)
+        ui.selecting = false
+        ui.panel = Panel.Edit
+    }
+
+    /** Text editing panel: arrows, Home and End (extending the selection while Select is on). */
+    fun editKey(code: Int) {
+        val ic = currentInputConnection ?: return
+        val now = android.os.SystemClock.uptimeMillis()
+        val meta = if (ui.selecting) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta))
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta))
+    }
+
+    fun editAction(id: Int) {
+        val ic = currentInputConnection ?: return
+        ic.performContextMenuAction(id)
+        if (id == android.R.id.copy || id == android.R.id.cut || id == android.R.id.paste) ui.selecting = false
+    }
+
+    fun setOneHanded(side: String) {
+        ui.oneHanded = side
+        prefs.edit().putString(ONE_HANDED, side).apply()
     }
 
     // ----- Clipboard --------------------------------------------------------------------------
@@ -578,13 +676,14 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     private fun loadClipsNow() {
         val query = ui.query
-        val pinned = ui.pinnedOnly
+        val filter = ui.clipFilter
+        val kind = filter.takeIf { it in setOf("text", "link", "image") }
         val list = runCatching {
-            ClipItem.list(Native.array("history", "query" to query, "filter" to null, "limit" to 300))
-                .filter { it.kind != "file" && (!pinned || it.pinned) }
+            ClipItem.list(Native.array("history", "query" to query, "filter" to kind, "limit" to 300))
+                .filter { it.kind != "file" && (filter != "pinned" || it.pinned) }
         }.getOrDefault(emptyList())
         main.post {
-            if (ui.query == query && ui.pinnedOnly == pinned) {
+            if (ui.query == query && ui.clipFilter == filter) {
                 ui.clips = list
                 ui.clipsLoaded = true
             }
@@ -684,6 +783,29 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         const val HAPTICS = "haptics"
         const val SOUND = "sound"
         const val LANGUAGES = "languages"
+        const val HINTS = "symbol-hints"
+        const val PREVIEW = "key-preview"
+        const val HOLD_DELAY = "hold-delay"
+        const val BACKSPACE_SPEED = "backspace-speed"
+        const val HEIGHT = "height"
+        const val ONE_HANDED = "one-handed"
+        const val SUGGEST_EMOJI = "suggest-emoji"
+        const val SHORTCUTS = "shortcuts"
+
+        /** Settings › Keyboard › Text shortcuts: shortcut (lowercase) to the phrase it offers. */
+        fun shortcuts(context: Context): Map<String, String> {
+            val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(SHORTCUTS, null) ?: return emptyMap()
+            return runCatching {
+                val json = org.json.JSONObject(raw)
+                json.keys().asSequence().associate { it.lowercase() to json.getString(it) }
+            }.getOrDefault(emptyMap())
+        }
+
+        fun saveShortcuts(context: Context, map: Map<String, String>) {
+            val json = org.json.JSONObject()
+            map.forEach { (key, value) -> json.put(key.lowercase(), value) }
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(SHORTCUTS, json.toString()).apply()
+        }
         private const val LATEST_SECONDS = 180L
 
         private val PASSWORDS = setOf(
