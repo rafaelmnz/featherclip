@@ -27,7 +27,7 @@ import org.json.JSONObject
 
 enum class Screen(val title: String) {
     History("Clipboard history"), Devices("Devices"), Pairing("Pairing"), Ocr("OCR"), Settings("Settings"),
-    Appearance("Appearance"), Storage("Storage"), Files("Files"),
+    Appearance("Appearance"), Storage("Storage"), Files("Files"), Keyboard("Keyboard"),
     About("About"), Security("Security"), Libraries("Libraries"), Changelog("Change log"),
 }
 

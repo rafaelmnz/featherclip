@@ -96,6 +96,8 @@ class CaptureService : AccessibilityService() {
 
     /** A copy just happened: read the clipboard after the app has written it. */
     private fun signal(source: String) {
+        // The FeatherClip keyboard, while in use, already reads every copy.
+        if (app.featherclip.keyboard.FeatherKeyboard.active) return
         val now = System.currentTimeMillis()
         if (now - lastSignal < 250 || now < quietUntil) return
         lastSignal = now

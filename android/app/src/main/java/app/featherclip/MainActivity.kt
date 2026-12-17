@@ -1,6 +1,7 @@
 package app.featherclip
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -16,6 +17,7 @@ import androidx.core.content.ContextCompat
 import app.featherclip.ui.AppState
 import app.featherclip.ui.FeatherRoot
 import app.featherclip.ui.FeatherTheme
+import app.featherclip.ui.Screen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -36,7 +38,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val scope = rememberCoroutineScope()
             val app = remember { AppState(applicationContext, scope).also { state = it } }
-            LaunchedEffect(Unit) { app.start() }
+            LaunchedEffect(Unit) {
+                app.start()
+                openFrom(intent)
+            }
             val dark = when (app.pref("theme-mode", "1")) {
                 "0" -> false
                 "2" -> true
@@ -51,6 +56,28 @@ class MainActivity : ComponentActivity() {
                 FeatherRoot(app)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openFrom(intent)
+    }
+
+    /** The keyboard's settings button opens Settings › Keyboard. */
+    private fun openFrom(intent: Intent?) {
+        val name = intent?.getStringExtra(EXTRA_SCREEN) ?: return
+        intent.removeExtra(EXTRA_SCREEN)
+        val screen = Screen.entries.firstOrNull { it.name == name } ?: return
+        state?.let {
+            if (it.stack.lastOrNull() != screen) {
+                it.open(Screen.Settings)
+                it.open(screen)
+            }
+        }
+    }
+
+    companion object {
+        const val EXTRA_SCREEN = "screen"
     }
 
     override fun onResume() {

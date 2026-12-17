@@ -417,7 +417,7 @@ private fun ColumnScope.NavigationPanel(state: AppState, drawer: Boolean, close:
     Spacer(Modifier.height(16.dp))
 }
 
-val SETTINGS_PAGES = setOf(Screen.Appearance, Screen.Storage, Screen.Files)
+val SETTINGS_PAGES = setOf(Screen.Appearance, Screen.Storage, Screen.Files, Screen.Keyboard)
 
 @Composable
 private fun SyncBox(state: AppState, onClick: () -> Unit) {

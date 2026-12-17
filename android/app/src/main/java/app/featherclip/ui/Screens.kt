@@ -86,6 +86,7 @@ fun PageHost(state: AppState, screen: Screen, onBack: () -> Unit, wide: Boolean 
                             Screen.Appearance -> AppearancePage(state)
                             Screen.Storage -> StoragePage(state)
                             Screen.Files -> FilesPage(state)
+                            Screen.Keyboard -> KeyboardPage(state)
                             Screen.Ocr -> OcrPage(state)
                             Screen.About -> AboutPage(state)
                             Screen.Security -> SecurityPage()
@@ -241,6 +242,7 @@ private fun SettingsPage(state: AppState) {
     val context = LocalContext.current
     val tick = state.resumeTick
     val capture = remember(tick) { captureEnabled(context) }
+    val keyboard = remember(tick) { app.featherclip.keyboard.FeatherKeyboard.status(context) }
     val battery = remember(tick) { unrestrictedBattery(context) }
     val photos = remember(tick) { app.featherclip.Screenshots.allowed(context) }
     var explain by remember { mutableStateOf(false) }
@@ -268,7 +270,8 @@ private fun SettingsPage(state: AppState) {
             state.message("FeatherClip needs access to photos to pick up screenshots")
         }
     }
-    if (!capture) {
+    // The FeatherClip keyboard records copies itself while it is in use.
+    if (!capture && !keyboard.second) {
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(fc.yellowBg).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -299,6 +302,15 @@ private fun SettingsPage(state: AppState) {
                 "Launch at startup", "rocket", "purple", "Start sync in the background after reboot",
                 Trail.Toggle(state.flag("autostart")) { state.setPref("autostart", if (it) "1" else "0") },
             ),
+            SRow(
+                "Keyboard", "font", "blue",
+                when {
+                    keyboard.second -> "In use · records every copy"
+                    keyboard.first -> "On · not in use"
+                    else -> "Type with FeatherClip, paste from history"
+                },
+                Trail.Open(),
+            ) { state.open(Screen.Keyboard) },
             SRow(
                 "Background capture", "shield", "yellow",
                 "Accessibility · ${if (capture) "on" else "off"}", Trail.Open(),
