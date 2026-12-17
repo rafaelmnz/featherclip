@@ -98,11 +98,11 @@ fun KeyboardPage(state: AppState) {
         listOf(
             SRow(
                 "Number row", "font", "yellow", "Digits above the letters",
-                Trail.Toggle(flag(FeatherKeyboard.NUMBER_ROW, false)) { set(FeatherKeyboard.NUMBER_ROW, it) },
+                Trail.Toggle(flag(FeatherKeyboard.NUMBER_ROW, true)) { set(FeatherKeyboard.NUMBER_ROW, it) },
             ),
             SRow(
                 "Symbols on keys", "font", "blue", "Show the symbol each letter gives on long press",
-                Trail.Toggle(flag(FeatherKeyboard.HINTS, false)) { set(FeatherKeyboard.HINTS, it) },
+                Trail.Toggle(flag(FeatherKeyboard.HINTS, true)) { set(FeatherKeyboard.HINTS, it) },
             ),
             SRow(
                 "Theme", "palette", "blue", "System follows the phone's dark mode",

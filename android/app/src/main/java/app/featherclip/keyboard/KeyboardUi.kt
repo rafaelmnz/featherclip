@@ -2,6 +2,14 @@ package app.featherclip.keyboard
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.border
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import app.featherclip.ui.DarkFc
+import app.featherclip.ui.LightFc
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -89,11 +97,36 @@ private val FILTERS = listOf("all" to "All", "pinned" to "Pinned", "text" to "Te
 /** A key's long-press choices, or the enlarged letter shown while a key is held. */
 private class Bubble(val x: Float, val y: Float, val keyWidth: Float, val options: List<String>, val selected: Int)
 
+/**
+ * The keyboard's own colours (a dark One UI look): [Fc.bg] the keyboard, [Fc.surface] letter keys,
+ * [Fc.sh] function keys, [Fc.sc] the number row, [Fc.primary] the action key, [Fc.sel]/[Fc.onSel]
+ * the History pill and the latest clip, [Fc.blue] an autocorrection, [Fc.muted] symbol hints.
+ */
+private fun keyboardColors(dark: Boolean): Fc = if (dark) {
+    DarkFc.copy(
+        bg = Color(0xFF161616), sidebar = Color(0xFF161616), surface = Color(0xFF353535), sh = Color(0xFF262626),
+        sc = Color(0xFF2B2B2B), text = Color(0xFFF2F2F2), muted = Color(0xFF9A9A9A), os = Color(0xFF3A3A3A),
+        primary = Color(0xFF3F7EE8), onPrimary = Color.White, sel = Color(0xFF2E3A4D), onSel = Color(0xFF9CC2FF),
+        blue = Color(0xFF9CC2FF), blueBg = Color(0xFF24364F), blueFg = Color(0xFFE6EFFF),
+    )
+} else {
+    LightFc.copy(
+        bg = Color(0xFFE4E6EA), sidebar = Color(0xFFE4E6EA), surface = Color.White, sh = Color(0xFFCBD0D7),
+        sc = Color(0xFFF2F3F5), text = Color(0xFF1F1F1F), muted = Color(0xFF70757B), os = Color(0xFFC3C8CF),
+        primary = Color(0xFF3F7EE8), onPrimary = Color.White, sel = Color(0xFFD6E4FB), onSel = Color(0xFF1A4FB0),
+        blue = Color(0xFF1A5FD6), blueBg = Color(0xFFD9E6FC), blueFg = Color(0xFF0E2E66),
+    )
+}
+
+/** The number row is shorter than the letter rows (40 dp keys to 46). */
+private const val NUMBER_ROW_WEIGHT = 48f / 54f
+
 @Composable
 fun KeyboardUi(ui: KeyboardState, kb: FeatherKeyboard) {
     FeatherTheme(ui.dark) {
+      CompositionLocalProvider(LocalFc provides keyboardColors(ui.dark)) {
         val fc = LocalFc.current
-        val rowsTall = if (ui.numberRow) 5 else 4
+        val rowsTall = if (ui.numberRow) 4 + NUMBER_ROW_WEIGHT else 4f
         val height = ui.keyHeight.dp * rowsTall
         Column(Modifier.fillMaxWidth()) {
         // Above the keyboard, over the app: the text menu for a selection. The app doesn't see
@@ -104,7 +137,7 @@ fun KeyboardUi(ui: KeyboardState, kb: FeatherKeyboard) {
             contentAlignment = Alignment.BottomCenter,
         ) { if (ui.hasSelection && !ui.trackpad && ui.panel != Panel.Edit) SelectionMenu(ui, kb) }
         Column(
-            Modifier.fillMaxWidth().background(if (ui.dark) fc.bg else fc.sidebar).windowInsetsPadding(WindowInsets.navigationBars),
+            Modifier.fillMaxWidth().background(fc.bg).windowInsetsPadding(WindowInsets.navigationBars),
         ) {
             Toolbar(ui, kb)
             Box(Modifier.fillMaxWidth().height(height)) {
@@ -122,6 +155,7 @@ fun KeyboardUi(ui: KeyboardState, kb: FeatherKeyboard) {
             }
         }
         }
+      }
     }
 }
 
@@ -177,30 +211,76 @@ private fun Toolbar(ui: KeyboardState, kb: FeatherKeyboard) {
                 ToolIcon(R.drawable.ic_close, fc.muted) { ui.query = ""; kb.searchChanged() }
             }
             else -> {
-                ToolIcon(R.drawable.ic_clipboard, fc.primary) { kb.openClipboard() }
-                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                    val notice = ui.notice
-                    val latest = ui.latest
-                    when {
-                        notice != null -> T(notice, 13.sp, color = fc.text, maxLines = 2, lineHeight = 16.sp)
-                        ui.suggestions.isNotEmpty() -> Suggestions(ui, kb)
-                        latest != null -> LatestClip(latest, kb)
-                        // Nothing to suggest: the tools.
-                        else -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                            ToolIcon(R.drawable.ic_kb_emoji, if (ui.panel == Panel.Emoji) fc.primary else fc.muted) { kb.openEmoji() }
-                            ToolText("Ω", if (ui.panel == Panel.Symbols) fc.primary else fc.muted) { kb.openSymbols() }
-                            ToolIcon(R.drawable.ic_kb_cursor, if (ui.panel == Panel.Edit) fc.primary else fc.muted) {
-                                if (ui.panel == Panel.Edit) kb.closePanel() else kb.openEdit()
-                            }
-                            ToolIcon(R.drawable.ic_kb_mic, fc.muted) { kb.voiceInput() }
-                            ToolIcon(R.drawable.ic_kb_onehand, if (ui.oneHanded != "off") fc.primary else fc.muted) {
-                                kb.setOneHanded(if (ui.oneHanded == "off") "right" else "off")
-                            }
-                        }
+                val notice = ui.notice
+                val latest = ui.latest
+                when {
+                    notice != null -> Box(Modifier.weight(1f).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                        T(notice, 13.sp, color = fc.text, maxLines = 2, lineHeight = 16.sp)
                     }
+                    // A fresh copy first: ten seconds, or until it's pasted or dismissed.
+                    latest != null -> LatestClip(latest, ui, kb, Modifier.weight(1f))
+                    ui.suggestions.isNotEmpty() && !ui.suggestionsHidden -> {
+                        Box(
+                            Modifier.padding(start = 2.dp, end = 6.dp).size(34.dp).clip(CircleShape).background(fc.sh)
+                                .clickable { kb.hideSuggestions() },
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(painterResource(R.drawable.ic_kb_previous), null, tint = fc.text, modifier = Modifier.size(16.dp)) }
+                        Box(Modifier.weight(1f).fillMaxHeight()) { Suggestions(ui, kb) }
+                    }
+                    else -> Tools(ui, kb, Modifier.weight(1f))
                 }
-                ToolIcon(R.drawable.ic_settings, fc.muted) { kb.openSettings() }
             }
+        }
+    }
+}
+
+/** The strip when nothing else needs it: clipboard history, emoji, GIFs, symbols, cut, copy, paste and settings. */
+@Composable
+private fun Tools(ui: KeyboardState, kb: FeatherKeyboard, modifier: Modifier) {
+    val fc = LocalFc.current
+    Row(modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.padding(start = 2.dp, end = 4.dp).height(32.dp).clip(RoundedCornerShape(16.dp)).background(fc.sel)
+                .clickable { kb.feedback(); kb.openClipboard() }.padding(start = 8.dp, end = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_clipboard), null, tint = fc.onSel, modifier = Modifier.size(17.dp))
+            T("History", 13.sp, FontWeight.Medium, fc.onSel, maxLines = 1)
+        }
+        SmallTool(R.drawable.ic_kb_emoji, if (ui.panel == Panel.Emoji) fc.primary else fc.text) { kb.openEmoji() }
+        SmallToolText("GIF", fc.text, boxed = true) { kb.openGif() }
+        SmallToolText("#+=", if (ui.panel == Panel.Symbols) fc.primary else fc.text) { kb.openSymbols() }
+        Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(20.dp).background(fc.os))
+        SmallTool(R.drawable.ic_cut, fc.text) { kb.editAction(android.R.id.cut) }
+        SmallTool(R.drawable.ic_copy, fc.text) { kb.editAction(android.R.id.copy) }
+        SmallTool(R.drawable.ic_kb_paste, fc.text) { kb.editAction(android.R.id.paste) }
+        Spacer(Modifier.weight(1f))
+        SmallTool(R.drawable.ic_settings, fc.text) { kb.openSettings() }
+    }
+}
+
+@Composable
+private fun SmallTool(icon: Int, tint: Color, onClick: () -> Unit) {
+    Box(
+        Modifier.width(38.dp).height(36.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(painterResource(icon), null, tint = tint, modifier = Modifier.size(22.dp)) }
+}
+
+@Composable
+private fun SmallToolText(text: String, tint: Color, boxed: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier.width(38.dp).height(36.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (boxed) {
+            Box(
+                Modifier.border(1.6.dp, tint, RoundedCornerShape(4.dp)).padding(horizontal = 3.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) { T(text, 9.sp, FontWeight.Bold, tint, maxLines = 1) }
+        } else {
+            T(text, 13.sp, FontWeight.SemiBold, tint, maxLines = 1)
         }
     }
 }
@@ -240,11 +320,13 @@ private fun Suggestions(ui: KeyboardState, kb: FeatherKeyboard) {
                 contentAlignment = Alignment.Center,
             ) {
                 if (index != null) {
-                    val chosen = index == ui.correction || index == ui.shortcutSlot
+                    // The middle is the best pick, in bold; blue when space will put it in.
+                    val best = position == 1
+                    val blue = index == ui.correction || index == ui.shortcutSlot
                     val text = if (index == 0 && ui.correction > 0) "\u201C${words[0]}\u201D" else words[index]
                     T(
-                        text, if (index == ui.emojiSlot) 22.sp else 16.sp, if (chosen) FontWeight.Bold else FontWeight.Normal,
-                        if (chosen) fc.primary else fc.text, maxLines = 1,
+                        text, if (index == ui.emojiSlot) 22.sp else 16.sp, if (best) FontWeight.SemiBold else FontWeight.Normal,
+                        if (blue) fc.blue else fc.text, maxLines = 1,
                     )
                 }
             }
@@ -252,20 +334,36 @@ private fun Suggestions(ui: KeyboardState, kb: FeatherKeyboard) {
     }
 }
 
+/** The clip just copied, ready to paste, with a line that runs down its ten seconds. */
 @Composable
-private fun LatestClip(item: ClipItem, kb: FeatherKeyboard) {
+private fun LatestClip(item: ClipItem, ui: KeyboardState, kb: FeatherKeyboard, modifier: Modifier) {
     val fc = LocalFc.current
-    Row(
-        Modifier.widthIn(max = 280.dp).height(34.dp).clip(RoundedCornerShape(17.dp)).background(fc.sel)
-            .clickable { kb.paste(item) }.padding(start = 12.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val left = remember(item.id) { Animatable(1f) }
+    LaunchedEffect(item.id, ui.latestUntil) {
+        val remaining = (ui.latestUntil - System.currentTimeMillis()).coerceAtLeast(0)
+        left.snapTo((remaining / 10_000f).coerceIn(0f, 1f))
+        left.animateTo(0f, tween(remaining.toInt(), easing = LinearEasing))
+        kb.dismissLatest()
+    }
+    Box(
+        modifier.padding(horizontal = 4.dp).height(34.dp).clip(RoundedCornerShape(17.dp)).background(fc.blueBg)
+            .clickable { kb.paste(item) },
     ) {
-        Icon(painterResource(iconFor(item)), null, tint = fc.onSel, modifier = Modifier.size(16.dp))
-        T(preview(item), 14.sp, color = fc.onSel, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-        Box(Modifier.size(28.dp).clip(CircleShape).clickable { kb.dismissLatest() }, contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.ic_close), null, tint = fc.onSel, modifier = Modifier.size(14.dp))
+        Row(
+            Modifier.fillMaxSize().padding(start = 12.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_kb_paste), null, tint = fc.blue, modifier = Modifier.size(16.dp))
+            T(preview(item), 14.sp, color = fc.blueFg, maxLines = 1, modifier = Modifier.weight(1f))
+            Box(Modifier.clip(RoundedCornerShape(10.dp)).background(fc.bg.copy(alpha = 0.35f)).padding(horizontal = 8.dp, vertical = 3.dp)) {
+                T("Tap to paste", 11.sp, color = fc.blue, maxLines = 1)
+            }
+            Box(Modifier.size(24.dp).clip(CircleShape).clickable { kb.dismissLatest() }, contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_close), null, tint = fc.blue, modifier = Modifier.size(14.dp))
+            }
         }
+        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(left.value).height(2.dp).background(fc.blue))
     }
 }
 
@@ -314,10 +412,10 @@ private fun KeyGrid(rows: List<List<Key>>, ui: KeyboardState, kb: FeatherKeyboar
     var gridWidth by remember { mutableStateOf(0f) }
     val units = rows.maxOf { row -> row.sumOf { it.width.toDouble() } }.toFloat()
     Box(modifier.onGloballyPositioned { origin = it.positionInRoot(); gridWidth = it.size.width.toFloat() }) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 2.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 3.dp)) {
             for (row in rows) {
                 val width = row.sumOf { it.width.toDouble() }.toFloat()
-                Row(Modifier.fillMaxWidth().weight(1f)) {
+                Row(Modifier.fillMaxWidth().weight(if (row.all { it.number }) NUMBER_ROW_WEIGHT else 1f)) {
                     if (width < units) Spacer(Modifier.weight((units - width) / 2))
                     for (key in row) {
                         KeyCell(key, ui, kb, origin, gridWidth, { bubble = it }, Modifier.weight(key.width).fillMaxHeight())
@@ -497,18 +595,19 @@ private fun KeyCell(
                     }
                 }
             }
-            .padding(horizontal = 3.dp, vertical = 4.dp),
+            .padding(horizontal = 2.5.dp, vertical = 4.dp),
     ) {
         val enter = key.action == Action.Enter
         val background = when {
             enter -> fc.primary
             key.action == Action.Shift && ui.shift == Shift.Locked -> fc.sel
-            key.function -> if (ui.dark) fc.sidebar else fc.sh
-            else -> if (ui.dark) fc.sh else fc.surface
+            key.function -> fc.sh
+            key.number -> fc.sc
+            else -> fc.surface
         }
         Box(
-            Modifier.fillMaxSize().shadow(if (ui.dark || ui.trackpad) 0.dp else 0.5.dp, RoundedCornerShape(8.dp))
-                .clip(RoundedCornerShape(8.dp)).background(if (ui.trackpad) fc.sc.copy(alpha = 0.55f) else background),
+            Modifier.fillMaxSize().shadow(if (ui.dark || ui.trackpad) 0.dp else 0.5.dp, RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(9.dp)).background(if (ui.trackpad) fc.sh.copy(alpha = 0.6f) else background),
             contentAlignment = Alignment.Center,
         ) {
             // While the space bar moves the cursor the keys go blank and grey.
@@ -535,15 +634,20 @@ private fun KeyCell(
                         null, tint = tint, modifier = Modifier.size(21.dp),
                     )
                     Action.Space -> T(
-                        if (ui.panel == Panel.Search) "" else ui.spaceLabel, 12.sp, color = fc.muted, maxLines = 1,
+                        if (ui.panel == Panel.Search) "" else ui.spaceLabel, 13.sp, color = fc.muted, maxLines = 1,
                     )
                     else -> T(
-                        label, if (key.function || label.length > 2) 14.sp else 21.sp,
-                        if (key.function) FontWeight.SemiBold else FontWeight.Normal, tint, maxLines = 1,
+                        label,
+                        when {
+                            key.number -> 18.sp
+                            label.length > 1 -> 15.sp
+                            else -> 21.sp
+                        },
+                        if (key.function && label.length > 1) FontWeight.SemiBold else FontWeight.Normal, tint, maxLines = 1,
                     )
                 }
                 key.hint?.let {
-                    T(it, 10.sp, color = fc.muted, modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp))
+                    T(it, 10.5.sp, color = fc.muted, modifier = Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 5.dp))
                 }
             }
         }

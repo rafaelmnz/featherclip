@@ -21,8 +21,10 @@ data class Key(
     val more: List<String> = emptyList(),
     /** A small hint drawn in the corner (the long-press digit on the top row). */
     val hint: String? = null,
-    /** Shift, Backspace, ?123 and the like: drawn darker. */
+    /** Shift, Backspace, !#1 and the like: drawn darker. */
     val function: Boolean = false,
+    /** A key of the number row (shorter, its own colour). */
+    val number: Boolean = false,
 )
 
 enum class Pad { Letters, Symbols, More, Numbers, Phone }
@@ -38,12 +40,12 @@ object Layouts {
 
     /** The symbol each letter offers first on long press (and shows in its corner, if asked). */
     private val SYMBOLS = mapOf(
-        'a' to "@", 's' to "#", 'd' to "$", 'f' to "_", 'g' to "&", 'h' to "-", 'j' to "+", 'k' to "(", 'l' to ")",
-        'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":", 'b' to ";", 'n' to "!", 'm' to "?",
+        'a' to "!", 's' to "@", 'd' to "#", 'f' to "$", 'g' to "%", 'h' to "^", 'j' to "&", 'k' to "*", 'l' to "(",
+        'z' to "-", 'x' to "'", 'c' to "\"", 'v' to ":", 'b' to ";", 'n' to ",", 'm' to "?",
     )
     /** With the number row on, the top row offers symbols instead of digits. */
     private val TOP_SYMBOLS = mapOf(
-        'q' to "%", 'w' to "^", 'e' to "~", 'r' to "|", 't' to "[", 'y' to "]", 'u' to "<", 'i' to ">", 'o' to "{", 'p' to "}",
+        'q' to "+", 'w' to "×", 'e' to "÷", 'r' to "=", 't' to "/", 'y' to "_", 'u' to "<", 'i' to ">", 'o' to "[", 'p' to "]",
     )
 
     private fun letter(c: Char, numberRow: Boolean, hints: Boolean): Key {
@@ -57,19 +59,19 @@ object Layouts {
 
     private val PERIOD_MORE = listOf("?", "!", ",", "'", "\"", "-", ":", ";", "…", "@", "#", "/")
 
+    /** The bottom row: symbols, comma, a wide space bar, period and the field's action. */
     fun bottom(comma: String = ",", domains: Boolean = false): List<Key> = listOf(
-        Key("?123", Action.Mode(Pad.Symbols), 1.5f, function = true),
-        Key("emoji", Action.Emoji, 1f, function = true),
-        Key(comma, more = if (comma == ",") listOf("!", "?", ";", ":") else emptyList()),
-        Key(" ", Action.Space, 4f),
-        Key(".", more = if (domains) listOf(".com", ".com.br", ".br", ".net", ".org") else PERIOD_MORE),
-        Key("enter", Action.Enter, 1.5f, function = true),
+        Key("!#1", Action.Mode(Pad.Symbols), 1.3f, function = true),
+        Key(comma, more = if (comma == ",") listOf("!", "?", ";", ":") else emptyList(), function = true),
+        Key(" ", Action.Space, 4.8f),
+        Key(".", more = if (domains) listOf(".com", ".com.br", ".br", ".net", ".org") else PERIOD_MORE, function = true),
+        Key("enter", Action.Enter, 1.3f, function = true),
     )
 
     /** Letters, with the bottom row's comma and period swapped for "@" and ".com" in email fields. */
     fun letters(numberRow: Boolean, email: Boolean, url: Boolean, hints: Boolean = false): List<List<Key>> {
         val rows = ArrayList<List<Key>>()
-        if (numberRow) rows += "1234567890".map { Key(it.toString()) }
+        if (numberRow) rows += "1234567890".map { Key(it.toString(), number = true) }
         rows += TOP.map { letter(it, numberRow, hints) }
         rows += "asdfghjkl".map { letter(it, numberRow, hints) }
         rows += listOf(Key("shift", Action.Shift, 1.5f, function = true)) + "zxcvbnm".map { letter(it, numberRow, hints) } +
@@ -94,29 +96,28 @@ object Layouts {
             Key("(", more = listOf("[", "{", "<")), Key(")", more = listOf("]", "}", ">")), Key("/", more = listOf("\\")),
         ),
         listOf(
-            Key("=\\<", Action.Mode(Pad.More), 1.5f, function = true),
+            Key("1/2", Action.Mode(Pad.More), 1.5f, function = true),
             Key("*", more = listOf("★", "†", "‡")), Key("\"", more = listOf("“", "”", "„", "«", "»")),
             Key("'", more = listOf("‘", "’", "‚", "‹", "›")), Key(":"), Key(";"),
             Key("!", more = listOf("¡")), Key("?", more = listOf("¿", "‽")),
             Key("backspace", Action.Backspace, 1.5f, function = true),
         ),
         listOf(
-            Key("ABC", Action.Mode(Pad.Letters), 1.5f, function = true),
-            Key("emoji", Action.Emoji, 1f, function = true),
-            Key(","), Key(" ", Action.Space, 4f), Key(".", more = listOf("…")),
-            Key("enter", Action.Enter, 1.5f, function = true),
+            Key("ABC", Action.Mode(Pad.Letters), 1.3f, function = true),
+            Key(",", function = true), Key(" ", Action.Space, 4.8f), Key(".", more = listOf("…"), function = true),
+            Key("enter", Action.Enter, 1.3f, function = true),
         ),
     )
 
     fun more(): List<List<Key>> = listOf(
         "~ ` | • √ π ÷ × ¶ ∆".split(' ').map { Key(it) },
         "£ € ¥ ^ ° = { } \\ %".split(' ').map { Key(it) },
-        listOf(Key("?123", Action.Mode(Pad.Symbols), 1.5f, function = true)) +
-            "© ® ™ ✓ [ ] <".split(' ').map { Key(it) } + Key("backspace", Action.Backspace, 1.5f, function = true),
+        listOf(Key("2/2", Action.Mode(Pad.Symbols), 1.5f, function = true)) +
+            "© ® ™ ✓ [ ] < >".split(' ').map { Key(it) } + Key("backspace", Action.Backspace, 1.5f, function = true),
         listOf(
-            Key("ABC", Action.Mode(Pad.Letters), 1.5f, function = true),
-            Key(">"), Key(","), Key(" ", Action.Space, 4f), Key("."),
-            Key("enter", Action.Enter, 2.5f, function = true),
+            Key("ABC", Action.Mode(Pad.Letters), 1.3f, function = true),
+            Key(",", function = true), Key(" ", Action.Space, 4.8f), Key(".", function = true),
+            Key("enter", Action.Enter, 1.3f, function = true),
         ),
     )
 

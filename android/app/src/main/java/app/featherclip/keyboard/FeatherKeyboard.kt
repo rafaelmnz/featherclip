@@ -56,6 +56,10 @@ class KeyboardState {
     /** Index in [suggestions] that space will put in (an autocorrection), or -1. */
     var correction by mutableStateOf(-1)
     var latest by mutableStateOf<ClipItem?>(null)
+    /** When the latest clip leaves the strip (milliseconds). */
+    var latestUntil by mutableStateOf(0L)
+    /** The ‹ button hid the predictions for the word being typed. */
+    var suggestionsHidden by mutableStateOf(false)
     var clips by mutableStateOf(emptyList<ClipItem>())
     var clipsLoaded by mutableStateOf(false)
     /** Clipboard panel filter: all, pinned, text, link or image. */
@@ -206,7 +210,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
             type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS == 0 && prefs.getBoolean(SUGGESTIONS, true)
         autocorrect = suggest && prefs.getBoolean(AUTOCORRECT, true) &&
             variation != InputType.TYPE_TEXT_VARIATION_PERSON_NAME && variation != InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS
-        ui.numberRow = prefs.getBoolean(NUMBER_ROW, false) || password
+        ui.numberRow = prefs.getBoolean(NUMBER_ROW, true) || password
         ui.pad = when (klass) {
             InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_DATETIME -> Pad.Numbers
             InputType.TYPE_CLASS_PHONE -> Pad.Phone
@@ -261,7 +265,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private fun readSettings() {
         haptics = prefs.getBoolean(HAPTICS, true)
         sound = prefs.getBoolean(SOUND, false)
-        ui.hints = prefs.getBoolean(HINTS, false)
+        ui.hints = prefs.getBoolean(HINTS, true)
         ui.preview = prefs.getBoolean(PREVIEW, true)
         ui.holdDelay = prefs.getInt(HOLD_DELAY, 300).toLong()
         ui.backspaceRepeat = when (prefs.getInt(BACKSPACE_SPEED, 1)) {
@@ -579,6 +583,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
     }
 
     private fun clearSuggestions() {
+        ui.suggestionsHidden = false
         ui.suggestions = emptyList()
         ui.correction = -1
         ui.emojiSlot = -1
@@ -815,20 +820,33 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private fun onClipboardChanged() {
         worker.execute {
             runCatching { Clipboard.capture(this) }
-            refreshLatest()
+            refreshLatest(copied = true)
             if (ui.panel == Panel.Clipboard || ui.panel == Panel.Search) loadClipsNow()
         }
     }
 
     /** The newest clip, offered in the strip for a few minutes after it was copied. */
-    private fun refreshLatest() {
+    /**
+     * The newest clip, offered above the keys for ten seconds after it was copied (or until it
+     * is pasted or dismissed). [copied]: a copy just happened, so the ten seconds start now.
+     */
+    private fun refreshLatest(copied: Boolean = false) {
         val newest = runCatching {
             ClipItem.list(Native.array("history", "query" to "", "filter" to null, "limit" to 3)).firstOrNull { it.kind != "file" }
         }.getOrNull()
         main.post {
-            val fresh = newest != null && newest.id != dismissedLatest &&
-                System.currentTimeMillis() / 1000 - newest.savedAt < LATEST_SECONDS
-            ui.latest = if (fresh) newest else null
+            val now = System.currentTimeMillis()
+            if (newest == null || newest.id == dismissedLatest) {
+                ui.latest = null
+                return@post
+            }
+            val until = maxOf(newest.savedAt * 1000 + LATEST_MS, if (copied && newest.id != ui.latest?.id) now + LATEST_MS else 0L)
+            if (until > now) {
+                if (newest.id != ui.latest?.id) ui.latestUntil = until
+                ui.latest = newest
+            } else {
+                ui.latest = null
+            }
         }
     }
 
@@ -959,6 +977,15 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         refreshLatest()
     }
 
+    /** ‹ in the strip: back to the tools while this word is typed. */
+    fun hideSuggestions() {
+        ui.suggestionsHidden = true
+    }
+
+    fun openGif() {
+        notice("GIFs need a GIF service. Coming next.")
+    }
+
     fun dismissLatest() {
         dismissedLatest = ui.latest?.id ?: -1
         ui.latest = null
@@ -1011,7 +1038,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
             map.forEach { (key, value) -> json.put(key.lowercase(), value) }
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(SHORTCUTS, json.toString()).apply()
         }
-        private const val LATEST_SECONDS = 180L
+        private const val LATEST_MS = 10_000L
         /** How much text around the cursor the touchpad looks at. */
         private const val TRACK_LIMIT = 100_000
 
