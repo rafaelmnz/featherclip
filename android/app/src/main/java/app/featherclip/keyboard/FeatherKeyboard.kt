@@ -67,6 +67,10 @@ class KeyboardState {
     var characterResults by mutableStateOf(emptyList<Characters.Glyph>())
     /** The space bar is being dragged: the keys are a touchpad that moves the cursor. */
     var trackpad by mutableStateOf(false)
+    /** The touchpad is selecting text (Shift held, or a second finger down). */
+    var trackSelecting by mutableStateOf(false)
+    /** The Shift key is being held down. */
+    var shiftHeld by mutableStateOf(false)
     var spaceLabel by mutableStateOf("")
     /** Index in [suggestions] of an emoji suggestion, or -1. */
     var emojiSlot by mutableStateOf(-1)
@@ -165,6 +169,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         super.onStartInputView(editor, restarting)
         info = editor
         cursor = editor.initialSelEnd
+        selectionStart = editor.initialSelStart
         word.clear()
         undo = null
         pickedSpace = false
@@ -221,6 +226,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         cursor = newSelEnd
+        selectionStart = newSelStart
         // The cursor moved away from the word being typed (a tap in the text): leave it as it is.
         if (word.isNotEmpty() && (newSelStart != newSelEnd || candidatesEnd != newSelEnd || candidatesStart < 0)) {
             currentInputConnection?.finishComposingText()
@@ -337,8 +343,10 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         separator(text, correct = c != null && !c.isLetterOrDigit())
     }
 
-    private fun applyShift(text: String) =
-        if (ui.shift != Shift.Off && ui.pad == Pad.Letters) text.uppercase() else text
+    private fun applyShift(text: String): String {
+        if (ui.shiftHeld) shiftUsed = true
+        return if ((ui.shift != Shift.Off || ui.shiftHeld) && ui.pad == Pad.Letters) text.uppercase() else text
+    }
 
     private fun afterShiftedLetter(text: String) {
         if (ui.shift == Shift.Once && text.any { it.isLetter() }) ui.shift = Shift.Off
@@ -584,11 +592,17 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     /** Cursor position as the editor last reported it. */
     private var cursor = -1
+    private var selectionStart = -1
     private var track: Track? = null
     private var lastFallback = 0 to 0
 
     /** A touchpad drag: the cursor it started from, how far it can go, and the drag's last steps. */
-    private class Track(var base: Int, var min: Int, var max: Int, var x: Int, var y: Int, var offsetX: Int, var rebase: Boolean)
+    private class Track(var base: Int, var min: Int, var max: Int, var x: Int, var y: Int, var offsetX: Int, var rebase: Boolean) {
+        /** Where the selection started, while selecting. */
+        var anchor: Int? = null
+        /** Where the cursor (the selection's moving end) is now. */
+        var position = base
+    }
 
     fun trackpad(on: Boolean) {
         if (on) {
@@ -603,17 +617,21 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
             track = newTrack(0)
         } else {
             track = null
-            updateShift()
+            if (!ui.shiftHeld) updateShift()
         }
         ui.trackpad = on
+        ui.trackSelecting = false
+        if (!on) extraFingers = 0
     }
 
     private fun newTrack(offsetX: Int): Track? {
         val ic = currentInputConnection ?: return null
         if (cursor < 0) return null
+        val first = if (selectionStart in 0..cursor) selectionStart else cursor
+        val last = maxOf(cursor, selectionStart)
         val before = ic.getTextBeforeCursor(TRACK_LIMIT, 0)?.length ?: return null
         val after = ic.getTextAfterCursor(TRACK_LIMIT, 0)?.length ?: return null
-        return Track(cursor, cursor - before, cursor + after, offsetX, 0, offsetX, false)
+        return Track(cursor, first - before, last + after, offsetX, 0, offsetX, false)
     }
 
     /**
@@ -621,17 +639,23 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
      * moves set the selection directly (smooth, no key events); up and down go through the
      * arrow keys, after which sideways moves start again from wherever the cursor landed.
      */
-    fun trackTo(x: Int, y: Int) {
+    fun trackTo(x: Int, y: Int, select: Boolean) {
         val ic = currentInputConnection ?: return
+        if (select != ui.trackSelecting) ui.trackSelecting = select
         val t = track
         if (t == null) {
             // The editor doesn't share its text: arrow keys instead.
-            moveKeys(x - lastFallback.first, y - lastFallback.second)
+            moveKeys(x - lastFallback.first, y - lastFallback.second, select)
             lastFallback = x to y
             return
         }
+        if (select && t.anchor == null) t.anchor = t.position
+        if (!select && t.anchor != null) {
+            t.anchor = null
+            ic.setSelection(t.position, t.position)
+        }
         if (y != t.y) {
-            moveKeys(0, y - t.y)
+            moveKeys(0, y - t.y, select)
             t.y = y
             t.rebase = true
             t.offsetX = x
@@ -641,7 +665,8 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         if (x == t.x) return
         if (t.rebase) {
             newTrack(t.offsetX)?.let { fresh ->
-                t.base = fresh.base
+                // The arrow keys moved the selection's moving end.
+                t.base = if (t.anchor != null && cursor == t.anchor) selectionStart else cursor
                 t.min = fresh.min
                 t.max = fresh.max
             }
@@ -649,14 +674,46 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         }
         t.x = x
         val target = (t.base + (x - t.offsetX)).coerceIn(t.min, t.max)
-        ic.setSelection(target, target)
+        t.position = target
+        ic.setSelection(t.anchor ?: target, target)
     }
 
-    private fun moveKeys(dx: Int, dy: Int) {
-        val horizontal = if (dx < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
-        repeat(kotlin.math.abs(dx)) { sendDownUpKeyEvents(horizontal) }
-        val vertical = if (dy < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
-        repeat(kotlin.math.abs(dy)) { sendDownUpKeyEvents(vertical) }
+    private fun moveKeys(dx: Int, dy: Int, select: Boolean) {
+        val ic = currentInputConnection ?: return
+        fun press(code: Int) {
+            val now = android.os.SystemClock.uptimeMillis()
+            val meta = if (select) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta))
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta))
+        }
+        repeat(kotlin.math.abs(dx)) { press(if (dx < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT) }
+        repeat(kotlin.math.abs(dy)) { press(if (dy < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN) }
+    }
+
+    /** A second finger on the keys while the touchpad is on: it selects text, like Shift. */
+    fun extraFinger(down: Boolean) {
+        extraFingers = (extraFingers + if (down) 1 else -1).coerceAtLeast(0)
+    }
+
+    var extraFingers = 0
+        private set
+
+    /** Shift pressed or released. A Shift held while the touchpad selects (or a letter is typed) is not a tap. */
+    fun shiftDown() {
+        ui.shiftHeld = true
+        shiftUsed = false
+    }
+
+    fun shiftUp() {
+        ui.shiftHeld = false
+        if (!shiftUsed) shift() else updateShift()
+    }
+
+    private var shiftUsed = false
+
+    /** The touchpad moved with Shift held: Shift acted as a modifier. */
+    fun shiftUsedForSelection() {
+        shiftUsed = true
     }
 
     fun openSettings() {

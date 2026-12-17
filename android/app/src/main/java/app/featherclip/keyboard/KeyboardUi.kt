@@ -325,7 +325,7 @@ private fun KeyGrid(rows: List<List<Key>>, ui: KeyboardState, kb: FeatherKeyboar
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(painterResource(R.drawable.ic_kb_previous), null, tint = fc.onPrimary, modifier = Modifier.size(18.dp))
-                T("Moving the cursor", 15.sp, FontWeight.SemiBold, fc.onPrimary)
+                T(if (ui.trackSelecting) "Selecting text" else "Moving the cursor", 15.sp, FontWeight.SemiBold, fc.onPrimary)
                 Icon(painterResource(R.drawable.ic_kb_go), null, tint = fc.onPrimary, modifier = Modifier.size(18.dp))
             }
         }
@@ -368,7 +368,7 @@ private fun KeyCell(
     val density = LocalDensity.current
     var position by remember { mutableStateOf(Offset.Zero) }
     var cellWidth by remember { mutableStateOf(0f) }
-    val upper = ui.shift != Shift.Off && ui.pad == Pad.Letters && key.label.length == 1 && key.label[0].isLetter()
+    val upper = (ui.shift != Shift.Off || ui.shiftHeld) && ui.pad == Pad.Letters && key.label.length == 1 && key.label[0].isLetter()
     val label = if (upper) key.label.uppercase() else key.label
     val step = with(density) { 8.dp.toPx() }
     val slop = with(density) { 12.dp.toPx() }
@@ -386,6 +386,13 @@ private fun KeyCell(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
+                    if (ui.trackpad && key.action != Action.Shift) {
+                        // A second finger while the cursor moves: select text (as on iPhone).
+                        kb.extraFinger(true)
+                        waitForUpOrCancellation()
+                        kb.extraFinger(false)
+                        return@awaitEachGesture
+                    }
                     kb.feedback()
 
                     /** The keyboard as a touchpad until the finger lifts (Settings: from any key). */
@@ -398,9 +405,12 @@ private fun KeyCell(
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             change.consume()
+                            val select = ui.shiftHeld || kb.extraFingers > 0
+                            if (ui.shiftHeld) kb.shiftUsedForSelection()
                             kb.trackTo(
                                 ((change.position.x - start.x) / step).toInt(),
                                 ((change.position.y - start.y) / lineStep).toInt(),
+                                select,
                             )
                             if (!change.pressed) break
                         }
@@ -409,8 +419,9 @@ private fun KeyCell(
 
                     when (key.action) {
                         Action.Shift -> {
-                            kb.onKey(Action.Shift)
+                            kb.shiftDown()
                             waitForUpOrCancellation()
+                            kb.shiftUp()
                         }
                         Action.Backspace -> {
                             kb.backspace()
