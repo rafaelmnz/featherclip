@@ -39,7 +39,7 @@ import java.text.BreakIterator
 import java.util.concurrent.Executors
 
 enum class Shift { Off, Once, Locked }
-enum class Panel { Keys, Emoji, Clipboard, Search, Edit }
+enum class Panel { Keys, Emoji, Symbols, Clipboard, Search, Edit }
 enum class Enter { Newline, Go, Search, Send, Next, Previous, Done }
 
 /** Everything the keyboard's UI shows; changed on the main thread only. */
@@ -62,7 +62,11 @@ class KeyboardState {
     var clipFilter by mutableStateOf("all")
     var query by mutableStateOf("")
     var notice by mutableStateOf<String?>(null)
-    var switchKey by mutableStateOf(false)
+    /** What the search panel searches: clips, emoji or symbols. */
+    var searchTarget by mutableStateOf(Panel.Clipboard)
+    var characterResults by mutableStateOf(emptyList<Characters.Glyph>())
+    /** The space bar is being dragged: the keys are a touchpad that moves the cursor. */
+    var trackpad by mutableStateOf(false)
     var spaceLabel by mutableStateOf("")
     /** Index in [suggestions] of an emoji suggestion, or -1. */
     var emojiSlot by mutableStateOf(-1)
@@ -185,9 +189,6 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         }
         if (!restarting) ui.panel = Panel.Keys
         ui.enter = enterFor(editor)
-        ui.switchKey = runCatching {
-            getSystemService(InputMethodManager::class.java).shouldOfferSwitchingToNextInputMethod(window.window!!.attributes.token)
-        }.getOrDefault(false)
         clearSuggestions()
         if (ui.shift != Shift.Locked) ui.shift = Shift.Off
         updateShift()
@@ -203,8 +204,15 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         if (word.isNotEmpty()) currentInputConnection?.finishComposingText()
         word.clear()
         clearSuggestions()
-        if (ui.panel == Panel.Search) ui.panel = Panel.Clipboard
+        if (ui.panel == Panel.Search) ui.panel = ui.searchTarget
         if (ui.panel == Panel.Edit) ui.panel = Panel.Keys
+        ui.trackpad = false
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Dark mode switched while the keyboard is open.
+        readSettings()
     }
 
     override fun onUpdateSelection(
@@ -305,7 +313,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         if (ui.panel == Panel.Search) {
             ui.query += applyShift(text)
             afterShiftedLetter(text)
-            loadClips()
+            searchChanged()
             return
         }
         val ic = currentInputConnection ?: return
@@ -369,7 +377,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val ic = currentInputConnection ?: return
         if (ui.panel == Panel.Search) {
             ui.query += " "
-            loadClips()
+            searchChanged()
             return
         }
         val now = System.currentTimeMillis()
@@ -393,7 +401,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun backspace() {
         if (ui.panel == Panel.Search) {
             ui.query = ui.query.dropLast(1)
-            loadClips()
+            searchChanged()
             return
         }
         val ic = currentInputConnection ?: return
@@ -456,7 +464,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     private fun enter() {
         if (ui.panel == Panel.Search) {
-            ui.panel = Panel.Clipboard
+            ui.panel = ui.searchTarget
             return
         }
         val ic = currentInputConnection ?: return
@@ -523,7 +531,9 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
             val phrase = shortcuts[typed.lowercase()]
             if (phrase != null) list = (listOf(typed, phrase) + list.drop(1)).distinct().take(3)
             val emoji = if (emojiSuggestions) {
-                EmojiWords.forWord(typed) ?: result.correction?.let { EmojiWords.forWord(it) }
+                listOfNotNull(typed, result.correction).firstNotNullOfOrNull { candidate ->
+                    EmojiWords.forWord(candidate) ?: Characters.emojiFor(this, candidate)
+                }
             } else {
                 null
             }
@@ -552,19 +562,20 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         ui.panel = Panel.Emoji
     }
 
-    fun typeEmoji(emoji: String) {
+    /** The symbols panel: the desktop app's math, arrows, units, Greek and other symbols. */
+    fun openSymbols() {
+        commitWord(correct = false)
+        ui.panel = Panel.Symbols
+    }
+
+    /** Types an emoji or symbol from a panel or its search. */
+    fun typeCharacter(glyph: String, symbol: Boolean) {
         val ic = currentInputConnection ?: return
         commitWord(correct = false)
         pickedSpace = false
-        ic.commitText(emoji, 1)
-    }
-
-    fun switchKeyboard() {
-        runCatching { switchToNextInputMethod(false) }
-    }
-
-    fun pickKeyboard() {
-        runCatching { getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
+        undo = null
+        ic.commitText(glyph, 1)
+        worker.execute { Characters.remember(this, symbol, glyph) }
     }
 
     /** Moves the cursor by [steps] characters (dragging along the space bar). */
@@ -577,6 +588,23 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         }
         val key = if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
         repeat(kotlin.math.abs(steps)) { sendDownUpKeyEvents(key) }
+    }
+
+    /** Moves the cursor up or down by [lines] (the touchpad, dragged vertically). */
+    fun moveLines(lines: Int) {
+        if (lines == 0) return
+        val key = if (lines < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
+        repeat(kotlin.math.abs(lines)) { sendDownUpKeyEvents(key) }
+    }
+
+    fun trackpad(on: Boolean) {
+        if (on && word.isNotEmpty()) {
+            currentInputConnection?.finishComposingText()
+            word.clear()
+            clearSuggestions()
+        }
+        ui.trackpad = on
+        if (!on) updateShift()
     }
 
     fun openSettings() {
@@ -658,10 +686,33 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         loadClips()
     }
 
-    fun openSearch() {
+    fun openSearch(target: Panel) {
+        ui.searchTarget = target
+        ui.query = ""
+        ui.characterResults = emptyList()
         ui.panel = Panel.Search
         ui.shift = Shift.Off
         ui.pad = Pad.Letters
+        if (target == Panel.Clipboard) loadClips()
+    }
+
+    fun leaveSearch() {
+        ui.query = ""
+        ui.panel = ui.searchTarget
+        if (ui.searchTarget == Panel.Clipboard) loadClips()
+    }
+
+    fun searchChanged() {
+        val target = ui.searchTarget
+        if (target == Panel.Clipboard) {
+            loadClips()
+            return
+        }
+        val query = ui.query
+        worker.execute {
+            val found = Characters.search(this, target == Panel.Symbols, query)
+            main.post { if (ui.query == query) ui.characterResults = found }
+        }
     }
 
     fun closePanel() {

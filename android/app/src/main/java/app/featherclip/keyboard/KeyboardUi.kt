@@ -1,7 +1,6 @@
 package app.featherclip.keyboard
 
 import android.graphics.BitmapFactory
-import android.view.ContextThemeWrapper
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,10 +29,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -57,14 +61,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.emoji2.emojipicker.EmojiPickerView
 import app.featherclip.R
 import app.featherclip.ui.ClipItem
 import app.featherclip.ui.FeatherTheme
@@ -95,7 +99,8 @@ fun KeyboardUi(ui: KeyboardState, kb: FeatherKeyboard) {
             Box(Modifier.fillMaxWidth().height(height)) {
                 when (ui.panel) {
                     Panel.Keys -> OneHanded(ui, kb) { KeyGrid(rowsFor(ui), ui, kb, Modifier.fillMaxSize()) }
-                    Panel.Emoji -> EmojiPanel(ui, kb)
+                    Panel.Emoji -> CharacterPanel(ui, kb, symbols = false)
+                    Panel.Symbols -> CharacterPanel(ui, kb, symbols = true)
                     Panel.Clipboard -> ClipPanel(ui, kb)
                     Panel.Edit -> EditPanel(ui, kb)
                     Panel.Search -> Column(Modifier.fillMaxSize()) {
@@ -144,19 +149,20 @@ private fun Toolbar(ui: KeyboardState, kb: FeatherKeyboard) {
                         Choice(label, ui.clipFilter == key) { ui.clipFilter = key; kb.loadClips() }
                     }
                 }
-                ToolIcon(R.drawable.ic_search, fc.muted) { kb.openSearch() }
+                ToolIcon(R.drawable.ic_search, fc.muted) { kb.openSearch(Panel.Clipboard) }
                 ToolIcon(R.drawable.ic_settings, fc.muted) { kb.openSettings() }
             }
             Panel.Search -> {
-                ToolIcon(R.drawable.ic_back, fc.muted) { ui.query = ""; ui.panel = Panel.Clipboard; kb.loadClips() }
+                ToolIcon(R.drawable.ic_back, fc.muted) { kb.leaveSearch() }
                 Box(
                     Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(18.dp)).background(fc.surface).padding(horizontal = 14.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (ui.query.isEmpty()) T("Search clips", 15.sp, color = fc.muted, maxLines = 1)
+                    val what = when (ui.searchTarget) { Panel.Emoji -> "emoji"; Panel.Symbols -> "symbols"; else -> "clips" }
+                    if (ui.query.isEmpty()) T("Search $what", 15.sp, color = fc.muted, maxLines = 1)
                     else T(ui.query + "│", 15.sp, color = fc.text, maxLines = 1)
                 }
-                ToolIcon(R.drawable.ic_close, fc.muted) { ui.query = ""; kb.loadClips() }
+                ToolIcon(R.drawable.ic_close, fc.muted) { ui.query = ""; kb.searchChanged() }
             }
             else -> {
                 ToolIcon(R.drawable.ic_clipboard, fc.primary) { kb.openClipboard() }
@@ -169,7 +175,8 @@ private fun Toolbar(ui: KeyboardState, kb: FeatherKeyboard) {
                         latest != null -> LatestClip(latest, kb)
                         // Nothing to suggest: the tools.
                         else -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                            ToolIcon(R.drawable.ic_kb_emoji, fc.muted) { kb.openEmoji() }
+                            ToolIcon(R.drawable.ic_kb_emoji, if (ui.panel == Panel.Emoji) fc.primary else fc.muted) { kb.openEmoji() }
+                            ToolText("Ω", if (ui.panel == Panel.Symbols) fc.primary else fc.muted) { kb.openSymbols() }
                             ToolIcon(R.drawable.ic_kb_cursor, if (ui.panel == Panel.Edit) fc.primary else fc.muted) {
                                 if (ui.panel == Panel.Edit) kb.closePanel() else kb.openEdit()
                             }
@@ -180,10 +187,16 @@ private fun Toolbar(ui: KeyboardState, kb: FeatherKeyboard) {
                         }
                     }
                 }
-                if (ui.switchKey) ToolIcon(R.drawable.ic_kb_keyboard, fc.muted, onLongClick = { kb.pickKeyboard() }) { kb.switchKeyboard() }
                 ToolIcon(R.drawable.ic_settings, fc.muted) { kb.openSettings() }
             }
         }
+    }
+}
+
+@Composable
+private fun ToolText(text: String, tint: Color, onClick: () -> Unit) {
+    Box(Modifier.size(TOOLBAR).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        T(text, 20.sp, FontWeight.SemiBold, tint)
     }
 }
 
@@ -283,6 +296,18 @@ private fun KeyGrid(rows: List<List<Key>>, ui: KeyboardState, kb: FeatherKeyboar
             }
         }
         bubble?.let { BubbleView(it, fc) }
+        if (ui.trackpad) {
+            Row(
+                Modifier.align(Alignment.Center).clip(RoundedCornerShape(22.dp)).background(fc.primary)
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_kb_previous), null, tint = fc.onPrimary, modifier = Modifier.size(18.dp))
+                T("Moving the cursor", 15.sp, FontWeight.SemiBold, fc.onPrimary)
+                Icon(painterResource(R.drawable.ic_kb_go), null, tint = fc.onPrimary, modifier = Modifier.size(18.dp))
+            }
+        }
     }
 }
 
@@ -352,37 +377,43 @@ private fun KeyCell(
                             }
                         }
                         Action.Space -> {
-                            // Drag along the space bar to move the cursor; hold to pick a keyboard.
-                            var moved = 0f
-                            var steps = 0
-                            var dragging = false
+                            // Hold or drag the space bar: the whole keyboard becomes a touchpad
+                            // that moves the cursor (left and right, and up and down by lines).
+                            val lineStep = with(density) { (ui.keyHeight * 0.6f).dp.toPx() }
+                            var tracking = false
+                            var stepsX = 0
+                            var stepsY = 0
                             var done = false
-                            val held = upWithin(500)
-                            if (held == true) {
-                                kb.onKey(Action.Space)
-                                done = true
-                            } else if (held == null) {
-                                // Still down after half a second without a drag: keyboard picker.
-                                kb.pickKeyboard()
-                                waitForUpOrCancellation()
-                                done = true
+                            when (upWithin(ui.holdDelay + 100)) {
+                                true -> { kb.onKey(Action.Space); done = true }
+                                false -> done = true
+                                null -> { tracking = true; kb.trackpad(true); kb.feedback() }
                             }
                             while (!done) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                moved = change.position.x - down.position.x
-                                if (!dragging && kotlin.math.abs(moved) > slop) dragging = true
-                                if (dragging) {
-                                    val target = (moved / step).toInt()
-                                    kb.moveCursor(target - steps)
-                                    steps = target
-                                }
                                 change.consume()
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                if (!tracking && kotlin.math.abs(dx) > slop) {
+                                    tracking = true
+                                    kb.trackpad(true)
+                                    kb.feedback()
+                                }
+                                if (tracking) {
+                                    val x = (dx / step).toInt()
+                                    val y = (dy / lineStep).toInt()
+                                    kb.moveCursor(x - stepsX)
+                                    kb.moveLines(y - stepsY)
+                                    stepsX = x
+                                    stepsY = y
+                                }
                                 if (!change.pressed) {
-                                    if (!dragging) kb.onKey(Action.Space)
+                                    if (!tracking) kb.onKey(Action.Space)
                                     done = true
                                 }
                             }
+                            if (tracking) kb.trackpad(false)
                         }
                         else -> {
                             val previewable = key.action is Action.Text && key.label.isNotBlank() &&
@@ -443,71 +474,123 @@ private fun KeyCell(
             else -> fc.surface
         }
         Box(
-            Modifier.fillMaxSize().shadow(if (ui.dark) 0.dp else 0.5.dp, RoundedCornerShape(8.dp))
-                .clip(RoundedCornerShape(8.dp)).background(background),
+            Modifier.fillMaxSize().shadow(if (ui.dark || ui.trackpad) 0.dp else 0.5.dp, RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(8.dp)).background(if (ui.trackpad) fc.sc.copy(alpha = 0.55f) else background),
             contentAlignment = Alignment.Center,
         ) {
-            val tint = if (enter) fc.onPrimary else fc.text
-            when (key.action) {
-                Action.Shift -> Icon(
-                    painterResource(if (ui.shift == Shift.Off) R.drawable.ic_kb_shift else R.drawable.ic_kb_shift_on),
-                    null, tint = if (ui.shift == Shift.Off) fc.text else fc.primary, modifier = Modifier.size(20.dp),
-                )
-                Action.Backspace -> Icon(painterResource(R.drawable.ic_kb_backspace), null, tint = tint, modifier = Modifier.size(22.dp))
-                Action.Emoji -> Icon(painterResource(R.drawable.ic_kb_emoji), null, tint = tint, modifier = Modifier.size(21.dp))
-                Action.Enter -> Icon(
-                    painterResource(
-                        when (ui.enter) {
-                            Enter.Newline -> R.drawable.ic_kb_enter
-                            Enter.Go, Enter.Next -> R.drawable.ic_kb_go
-                            Enter.Previous -> R.drawable.ic_kb_previous
-                            Enter.Search -> R.drawable.ic_search
-                            Enter.Send -> R.drawable.ic_kb_send
-                            Enter.Done -> R.drawable.ic_check
-                        },
-                    ),
-                    null, tint = tint, modifier = Modifier.size(21.dp),
-                )
-                Action.Space -> T(
-                    if (ui.panel == Panel.Search) "" else ui.spaceLabel, 12.sp, color = fc.muted, maxLines = 1,
-                )
-                else -> T(
-                    label, if (key.function || label.length > 2) 14.sp else 21.sp,
-                    if (key.function) FontWeight.SemiBold else FontWeight.Normal, tint, maxLines = 1,
-                )
-            }
-            key.hint?.let {
-                T(it, 10.sp, color = fc.muted, modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp))
+            // While the space bar moves the cursor the keys go blank and grey.
+            if (!ui.trackpad) {
+                val tint = if (enter) fc.onPrimary else fc.text
+                when (key.action) {
+                    Action.Shift -> Icon(
+                        painterResource(if (ui.shift == Shift.Off) R.drawable.ic_kb_shift else R.drawable.ic_kb_shift_on),
+                        null, tint = if (ui.shift == Shift.Off) fc.text else fc.primary, modifier = Modifier.size(20.dp),
+                    )
+                    Action.Backspace -> Icon(painterResource(R.drawable.ic_kb_backspace), null, tint = tint, modifier = Modifier.size(22.dp))
+                    Action.Emoji -> Icon(painterResource(R.drawable.ic_kb_emoji), null, tint = tint, modifier = Modifier.size(21.dp))
+                    Action.Enter -> Icon(
+                        painterResource(
+                            when (ui.enter) {
+                                Enter.Newline -> R.drawable.ic_kb_enter
+                                Enter.Go, Enter.Next -> R.drawable.ic_kb_go
+                                Enter.Previous -> R.drawable.ic_kb_previous
+                                Enter.Search -> R.drawable.ic_search
+                                Enter.Send -> R.drawable.ic_kb_send
+                                Enter.Done -> R.drawable.ic_check
+                            },
+                        ),
+                        null, tint = tint, modifier = Modifier.size(21.dp),
+                    )
+                    Action.Space -> T(
+                        if (ui.panel == Panel.Search) "" else ui.spaceLabel, 12.sp, color = fc.muted, maxLines = 1,
+                    )
+                    else -> T(
+                        label, if (key.function || label.length > 2) 14.sp else 21.sp,
+                        if (key.function) FontWeight.SemiBold else FontWeight.Normal, tint, maxLines = 1,
+                    )
+                }
+                key.hint?.let {
+                    T(it, 10.sp, color = fc.muted, modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp))
+                }
             }
         }
     }
 }
 
-// ----- Emoji -------------------------------------------------------------------------------------
+// ----- Emoji and symbols ------------------------------------------------------------------------
 
 @Composable
-private fun EmojiPanel(ui: KeyboardState, kb: FeatherKeyboard) {
+private fun CharacterPanel(ui: KeyboardState, kb: FeatherKeyboard, symbols: Boolean) {
+    val fc = LocalFc.current
+    val context = LocalContext.current
+    val groups = remember(symbols) { Characters.groups(context, symbols) }
+    val recents = remember(symbols, ui.panel) { Characters.recents(context, symbols) }
     Column(Modifier.fillMaxSize()) {
-        AndroidView(
-            factory = { context ->
-                val theme = if (ui.dark) android.R.style.Theme_DeviceDefault else android.R.style.Theme_DeviceDefault_Light
-                EmojiPickerView(ContextThemeWrapper(context, theme)).apply {
-                    emojiGridColumns = 9
-                    setOnEmojiPickedListener { kb.typeEmoji(it.emoji) }
+        LazyVerticalGrid(
+            GridCells.Adaptive(46.dp),
+            Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(horizontal = 6.dp),
+        ) {
+            if (recents.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "recent") { GroupTitle("Most recent") }
+                items(recents, key = { "r$it" }) { glyph -> Glyph(glyph, symbols, kb) }
+            }
+            for (group in groups) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "t" + group.title) { GroupTitle(group.title) }
+                items(group.glyphs, key = { group.title + it.text }) { glyph -> Glyph(glyph.text, symbols, kb) }
+            }
+        }
+        Row(Modifier.fillMaxWidth().height(ui.keyHeight.dp).padding(horizontal = 3.dp, vertical = 4.dp)) {
+            PanelButton("ABC", null, fc, Modifier.weight(1.4f)) { kb.closePanel() }
+            PanelButton(null, R.drawable.ic_kb_emoji, fc, Modifier.weight(1f), on = !symbols) { kb.openEmoji() }
+            PanelButton("Ω", null, fc, Modifier.weight(1f), on = symbols) { kb.openSymbols() }
+            PanelButton(null, R.drawable.ic_search, fc, Modifier.weight(1f)) {
+                kb.openSearch(if (symbols) Panel.Symbols else Panel.Emoji)
+            }
+            PanelButton(" ", null, fc, Modifier.weight(2.2f)) { kb.onKey(Action.Space) }
+            PanelButton(null, R.drawable.ic_kb_backspace, fc, Modifier.weight(1.4f), repeat = true, kb = kb) { kb.backspace() }
+        }
+    }
+}
+
+@Composable
+private fun GroupTitle(title: String) {
+    T(title, 12.sp, FontWeight.SemiBold, LocalFc.current.muted, Modifier.padding(start = 6.dp, top = 10.dp, bottom = 4.dp))
+}
+
+@Composable
+private fun Glyph(glyph: String, symbol: Boolean, kb: FeatherKeyboard) {
+    Box(
+        Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(10.dp)).clickable { kb.feedback(); kb.typeCharacter(glyph, symbol) },
+        contentAlignment = Alignment.Center,
+    ) { T(glyph, if (symbol) 22.sp else 26.sp, color = LocalFc.current.text, maxLines = 1) }
+}
+
+/** A button in the panels' bottom rows and the text editing panel. */
+@Composable
+private fun PanelButton(
+    label: String?, icon: Int?, fc: Fc, modifier: Modifier, on: Boolean = false, repeat: Boolean = false,
+    kb: FeatherKeyboard? = null, onClick: () -> Unit,
+) {
+    Box(
+        modifier.fillMaxHeight().padding(3.dp).clip(RoundedCornerShape(8.dp))
+            .background(if (on) fc.sel else fc.sh)
+            .pointerInput(onClick) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false).consume()
+                    kb?.feedback()
+                    onClick()
+                    if (repeat && upWithin(400) == null) {
+                        while (upWithin(60) == null) onClick()
+                    } else {
+                        waitForUpOrCancellation()
+                    }
                 }
             },
-            modifier = Modifier.fillMaxWidth().weight(1f),
-        )
-        KeyGrid(
-            listOf(
-                listOf(
-                    Key("ABC", Action.Mode(Pad.Letters), 1.5f, function = true),
-                    Key(" ", Action.Space, 5f),
-                    Key("backspace", Action.Backspace, 1.5f, function = true),
-                ),
-            ),
-            ui, kb, Modifier.fillMaxWidth().height(ui.keyHeight.dp),
-        )
+        contentAlignment = Alignment.Center,
+    ) {
+        if (icon != null) Icon(painterResource(icon), null, tint = if (on) fc.onSel else fc.text, modifier = Modifier.size(21.dp))
+        else T(label.orEmpty(), 16.sp, FontWeight.SemiBold, if (on) fc.onSel else fc.text, maxLines = 1)
     }
 }
 
@@ -522,25 +605,30 @@ private fun ClipPanel(ui: KeyboardState, kb: FeatherKeyboard) {
         }
         return
     }
-    LazyVerticalGrid(
-        // Three columns on a phone (or a folded Fold), five on wider screens.
-        GridCells.Fixed(if (LocalConfiguration.current.screenWidthDp >= 600) 5 else 3),
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(ui.clips, key = { it.id }) { ClipCard(it, kb) }
+    // Three columns on a phone (or a folded Fold), five on wider screens. Each clip is as tall
+    // as it needs: a short text is one line, an image keeps its shape.
+    val columns = if (LocalConfiguration.current.screenWidthDp >= 600) 5 else 3
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val column = (maxWidth - 16.dp - 8.dp * (columns - 1)) / columns
+        LazyVerticalStaggeredGrid(
+            StaggeredGridCells.Fixed(columns),
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalItemSpacing = 8.dp,
+        ) {
+            items(ui.clips, key = { it.id }) { ClipCard(it, kb, clipHeight(it, column)) }
+        }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ClipCard(item: ClipItem, kb: FeatherKeyboard) {
+private fun ClipCard(item: ClipItem, kb: FeatherKeyboard, height: Dp) {
     val fc = LocalFc.current
     var menu by remember(item.id) { mutableStateOf(false) }
     Box(
-        Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(14.dp)).background(fc.surface)
+        Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(14.dp)).background(fc.surface)
             .combinedClickable(onClick = { if (menu) menu = false else kb.paste(item) }, onLongClick = { menu = true }),
     ) {
         if (item.kind == "image") {
@@ -553,8 +641,8 @@ private fun ClipCard(item: ClipItem, kb: FeatherKeyboard) {
                     Icon(painterResource(iconFor(item)), null, tint = fc.muted, modifier = Modifier.size(14.dp).padding(top = 2.dp))
                 }
                 T(
-                    if (item.private) "Private text" else item.text.trim().take(300),
-                    13.sp, color = if (item.private) fc.muted else fc.text, maxLines = 4, lineHeight = 16.sp,
+                    if (item.private) "Private text" else item.text.trim().take(400),
+                    13.sp, color = if (item.private) fc.muted else fc.text, maxLines = TEXT_LINES, lineHeight = 16.sp,
                 )
             }
         }
@@ -600,7 +688,21 @@ private fun thumb(kb: FeatherKeyboard, item: ClipItem): ImageBitmap? = runCatchi
 private fun SearchResults(ui: KeyboardState, kb: FeatherKeyboard) {
     val fc = LocalFc.current
     Box(Modifier.fillMaxWidth().height(STRIP), contentAlignment = Alignment.CenterStart) {
-        if (ui.clips.isEmpty()) {
+        if (ui.searchTarget != Panel.Clipboard) {
+            val symbols = ui.searchTarget == Panel.Symbols
+            if (ui.characterResults.isEmpty()) {
+                T(
+                    if (ui.query.isEmpty()) "Type a name, like heart or arrow" else "Nothing matches",
+                    14.sp, color = fc.muted, modifier = Modifier.padding(start = 16.dp),
+                )
+            } else {
+                LazyRow(contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    items(ui.characterResults.take(80), key = { it.text }) { glyph ->
+                        Box(Modifier.width(48.dp)) { Glyph(glyph.text, symbols, kb) }
+                    }
+                }
+            }
+        } else if (ui.clips.isEmpty()) {
             T(if (ui.query.isEmpty()) "Type to search your clips" else "No clips match", 14.sp, color = fc.muted, modifier = Modifier.padding(start = 16.dp))
         } else {
             LazyRow(
@@ -704,4 +806,19 @@ private fun EditPanel(ui: KeyboardState, kb: FeatherKeyboard) {
             Button("Paste", null) { kb.editAction(android.R.id.paste) }
         }
     }
+}
+
+private const val TEXT_LINES = 6
+
+/** A clip card's height: text by its line count (up to six), an image by its shape. */
+private fun clipHeight(item: ClipItem, column: Dp): Dp {
+    if (item.kind == "image" && item.width > 0 && item.height > 0) {
+        return (column * (item.height.toFloat() / item.width)).coerceIn(64.dp, 220.dp)
+    }
+    if (item.private) return 40.dp
+    // About 6.5 dp per character at 13 sp, less the card's padding.
+    val perLine = ((column.value - 20) / 6.5f).toInt().coerceAtLeast(8)
+    val lines = item.text.trim().lineSequence().take(TEXT_LINES).sumOf { line -> (line.length + perLine - 1) / perLine.coerceAtLeast(1) }
+        .coerceIn(1, TEXT_LINES)
+    return 20.dp + 16.dp * lines
 }
