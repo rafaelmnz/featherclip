@@ -155,6 +155,23 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     override fun onEvaluateFullscreenMode(): Boolean = false
 
+    /** Height in pixels of the strip above the keys where the selection menu floats. */
+    var menuAreaHeight = 0
+
+    override fun onComputeInsets(outInsets: InputMethodService.Insets) {
+        super.onComputeInsets(outInsets)
+        val decor = window.window?.decorView ?: return
+        if (view == null || !isInputViewShown || menuAreaHeight <= 0) return
+        // The app lays out above the keys, under the (transparent) menu strip, and taps there
+        // reach the app unless the menu is showing.
+        val top = outInsets.contentTopInsets + menuAreaHeight
+        outInsets.contentTopInsets = top
+        outInsets.visibleTopInsets = top
+        val menu = ui.hasSelection && !ui.trackpad && ui.panel != Panel.Edit
+        outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.set(0, if (menu) top - menuAreaHeight else top, decor.width, decor.height)
+    }
+
     override fun onCreateInputView(): View {
         window.window?.decorView?.let {
             it.setViewTreeLifecycleOwner(this)

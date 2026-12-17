@@ -83,6 +83,7 @@ import kotlin.math.roundToInt
 
 private val TOOLBAR = 46.dp
 private val STRIP = 46.dp
+private val MENU_AREA = 60.dp
 private val FILTERS = listOf("all" to "All", "pinned" to "Pinned", "text" to "Text", "link" to "Links", "image" to "Images")
 
 /** A key's long-press choices, or the enlarged letter shown while a key is held. */
@@ -94,8 +95,16 @@ fun KeyboardUi(ui: KeyboardState, kb: FeatherKeyboard) {
         val fc = LocalFc.current
         val rowsTall = if (ui.numberRow) 5 else 4
         val height = ui.keyHeight.dp * rowsTall
+        Column(Modifier.fillMaxWidth()) {
+        // Above the keyboard, over the app: the text menu for a selection. The app doesn't see
+        // this strip as keyboard (FeatherKeyboard.onComputeInsets), and it only takes touches
+        // while the menu shows.
+        Box(
+            Modifier.fillMaxWidth().height(MENU_AREA).onGloballyPositioned { kb.menuAreaHeight = it.size.height },
+            contentAlignment = Alignment.BottomCenter,
+        ) { if (ui.hasSelection && !ui.trackpad && ui.panel != Panel.Edit) SelectionMenu(ui, kb) }
         Column(
-            Modifier.fillMaxWidth().background(fc.sidebar).windowInsetsPadding(WindowInsets.navigationBars),
+            Modifier.fillMaxWidth().background(if (ui.dark) fc.bg else fc.sidebar).windowInsetsPadding(WindowInsets.navigationBars),
         ) {
             Toolbar(ui, kb)
             Box(Modifier.fillMaxWidth().height(height)) {
@@ -111,6 +120,7 @@ fun KeyboardUi(ui: KeyboardState, kb: FeatherKeyboard) {
                     }
                 }
             }
+        }
         }
     }
 }
@@ -173,7 +183,6 @@ private fun Toolbar(ui: KeyboardState, kb: FeatherKeyboard) {
                     val latest = ui.latest
                     when {
                         notice != null -> T(notice, 13.sp, color = fc.text, maxLines = 2, lineHeight = 16.sp)
-                        ui.hasSelection && ui.panel != Panel.Edit -> SelectionBar(kb)
                         ui.suggestions.isNotEmpty() -> Suggestions(ui, kb)
                         latest != null -> LatestClip(latest, kb)
                         // Nothing to suggest: the tools.
@@ -494,8 +503,8 @@ private fun KeyCell(
         val background = when {
             enter -> fc.primary
             key.action == Action.Shift && ui.shift == Shift.Locked -> fc.sel
-            key.function -> fc.sh
-            else -> fc.surface
+            key.function -> if (ui.dark) fc.sidebar else fc.sh
+            else -> if (ui.dark) fc.sh else fc.surface
         }
         Box(
             Modifier.fillMaxSize().shadow(if (ui.dark || ui.trackpad) 0.dp else 0.5.dp, RoundedCornerShape(8.dp))
@@ -847,29 +856,45 @@ private fun clipHeight(item: ClipItem, column: Dp): Dp {
     return 20.dp + 16.dp * lines
 }
 
-/** Text is selected: what to do with it, in place of suggestions. */
+/** Text is selected: a floating menu like the app's own (apps don't open theirs for a keyboard's selection). */
 @Composable
-private fun SelectionBar(kb: FeatherKeyboard) {
+private fun SelectionMenu(ui: KeyboardState, kb: FeatherKeyboard) {
     val fc = LocalFc.current
-    LazyRow(
-        Modifier.fillMaxSize(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        val actions = listOf<Pair<String, () -> Unit>>(
+    var more by remember { mutableStateOf(false) }
+    val actions = if (more) {
+        listOf<Pair<String, () -> Unit>>(
+            "Select all" to { kb.editAction(android.R.id.selectAll) },
+            "Share" to { kb.shareSelection() },
+        )
+    } else {
+        listOf<Pair<String, () -> Unit>>(
             "Cut" to { kb.editAction(android.R.id.cut) },
             "Copy" to { kb.editAction(android.R.id.copy) },
             "Paste" to { kb.editAction(android.R.id.paste) },
-            "Select all" to { kb.editAction(android.R.id.selectAll) },
             "Translate" to { kb.translateSelection() },
-            "Share" to { kb.shareSelection() },
         )
-        items(actions) { (label, action) ->
+    }
+    Row(
+        Modifier.padding(bottom = 6.dp).height(48.dp).shadow(8.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp))
+            .background(if (ui.dark) fc.sh else fc.surface).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (more) {
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable { more = false }, contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_back), null, tint = fc.text, modifier = Modifier.size(18.dp))
+            }
+        }
+        for ((label, action) in actions) {
             Box(
-                Modifier.height(34.dp).clip(RoundedCornerShape(17.dp)).background(fc.surface)
-                    .clickable { kb.feedback(); action() }.padding(horizontal = 14.dp),
+                Modifier.fillMaxHeight().clip(RoundedCornerShape(20.dp)).clickable { kb.feedback(); more = false; action() }
+                    .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center,
-            ) { T(label, 14.sp, FontWeight.SemiBold, fc.text, maxLines = 1) }
+            ) { T(label, 15.sp, color = fc.text, maxLines = 1) }
+        }
+        if (!more) {
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable { more = true }, contentAlignment = Alignment.Center) {
+                T("⋮", 18.sp, FontWeight.Bold, fc.text)
+            }
         }
     }
 }
