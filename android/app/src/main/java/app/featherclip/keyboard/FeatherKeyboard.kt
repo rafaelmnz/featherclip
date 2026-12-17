@@ -69,6 +69,8 @@ class KeyboardState {
     var trackpad by mutableStateOf(false)
     /** The touchpad is selecting text (Shift held, or a second finger down). */
     var trackSelecting by mutableStateOf(false)
+    /** The field has text selected: the strip shows Cut, Copy, Paste and the like. */
+    var hasSelection by mutableStateOf(false)
     /** The Shift key is being held down. */
     var shiftHeld by mutableStateOf(false)
     var spaceLabel by mutableStateOf("")
@@ -227,6 +229,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         cursor = newSelEnd
         selectionStart = newSelStart
+        ui.hasSelection = newSelStart != newSelEnd
         // The cursor moved away from the word being typed (a tap in the text): leave it as it is.
         if (word.isNotEmpty() && (newSelStart != newSelEnd || candidatesEnd != newSelEnd || candidatesStart < 0)) {
             currentInputConnection?.finishComposingText()
@@ -641,7 +644,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
      */
     fun trackTo(x: Int, y: Int, select: Boolean) {
         val ic = currentInputConnection ?: return
-        if (select != ui.trackSelecting) ui.trackSelecting = select
+        if (select && !ui.trackSelecting) ui.trackSelecting = true
         val t = track
         if (t == null) {
             // The editor doesn't share its text: arrow keys instead.
@@ -649,11 +652,9 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
             lastFallback = x to y
             return
         }
+        // Once a drag starts selecting it keeps selecting, even after Shift or the second
+        // finger lifts, until the drag ends; the selection then stays.
         if (select && t.anchor == null) t.anchor = t.position
-        if (!select && t.anchor != null) {
-            t.anchor = null
-            ic.setSelection(t.position, t.position)
-        }
         if (y != t.y) {
             moveKeys(0, y - t.y, select)
             t.y = y
@@ -759,6 +760,32 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val ic = currentInputConnection ?: return
         ic.performContextMenuAction(id)
         if (id == android.R.id.copy || id == android.R.id.cut || id == android.R.id.paste) ui.selecting = false
+    }
+
+    /** Translate the selected text (Google Translate, or any app that translates). */
+    fun translateSelection() {
+        val text = currentInputConnection?.getSelectedText(0)?.toString()?.takeIf { it.isNotBlank() } ?: return
+        val process = android.content.Intent(android.content.Intent.ACTION_PROCESS_TEXT)
+            .setType("text/plain")
+            .putExtra(android.content.Intent.EXTRA_PROCESS_TEXT, text)
+            .putExtra(android.content.Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        val google = android.content.Intent(process).setPackage("com.google.android.apps.translate")
+        val translate = android.content.Intent(android.content.Intent.ACTION_TRANSLATE)
+            .putExtra(android.content.Intent.EXTRA_TEXT, text)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        val started = listOf(google, translate).any { intent -> runCatching { startActivity(intent) }.isSuccess }
+        if (!started) notice("No translation app is installed")
+    }
+
+    /** Share the selected text. */
+    fun shareSelection() {
+        val text = currentInputConnection?.getSelectedText(0)?.toString()?.takeIf { it.isNotBlank() } ?: return
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(android.content.Intent.EXTRA_TEXT, text)
+        runCatching {
+            startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
     }
 
     fun setOneHanded(side: String) {

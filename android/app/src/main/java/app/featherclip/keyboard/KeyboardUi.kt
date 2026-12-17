@@ -173,6 +173,7 @@ private fun Toolbar(ui: KeyboardState, kb: FeatherKeyboard) {
                     val latest = ui.latest
                     when {
                         notice != null -> T(notice, 13.sp, color = fc.text, maxLines = 2, lineHeight = 16.sp)
+                        ui.hasSelection && ui.panel != Panel.Edit -> SelectionBar(kb)
                         ui.suggestions.isNotEmpty() -> Suggestions(ui, kb)
                         latest != null -> LatestClip(latest, kb)
                         // Nothing to suggest: the tools.
@@ -844,4 +845,31 @@ private fun clipHeight(item: ClipItem, column: Dp): Dp {
     val lines = item.text.trim().lineSequence().take(TEXT_LINES).sumOf { line -> (line.length + perLine - 1) / perLine.coerceAtLeast(1) }
         .coerceIn(1, TEXT_LINES)
     return 20.dp + 16.dp * lines
+}
+
+/** Text is selected: what to do with it, in place of suggestions. */
+@Composable
+private fun SelectionBar(kb: FeatherKeyboard) {
+    val fc = LocalFc.current
+    LazyRow(
+        Modifier.fillMaxSize(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        val actions = listOf<Pair<String, () -> Unit>>(
+            "Cut" to { kb.editAction(android.R.id.cut) },
+            "Copy" to { kb.editAction(android.R.id.copy) },
+            "Paste" to { kb.editAction(android.R.id.paste) },
+            "Select all" to { kb.editAction(android.R.id.selectAll) },
+            "Translate" to { kb.translateSelection() },
+            "Share" to { kb.shareSelection() },
+        )
+        items(actions) { (label, action) ->
+            Box(
+                Modifier.height(34.dp).clip(RoundedCornerShape(17.dp)).background(fc.surface)
+                    .clickable { kb.feedback(); action() }.padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) { T(label, 14.sp, FontWeight.SemiBold, fc.text, maxLines = 1) }
+        }
+    }
 }
