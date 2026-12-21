@@ -11,6 +11,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import app.featherclip.keyboard.SafeApps
 
 /**
  * Background capture. Android only lets the focused app read the clipboard, so
@@ -53,6 +54,9 @@ class CaptureService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            event.packageName?.toString()?.let { runCatching { SafeApps.onAppInFront(this, it) } }
+        }
         if (event.packageName == packageName) return
         if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) OtpReceiver.fromNotification(this, event)
         when (event.eventType) {

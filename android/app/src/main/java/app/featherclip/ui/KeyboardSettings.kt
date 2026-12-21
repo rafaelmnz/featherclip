@@ -4,7 +4,17 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.RadioButton
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -22,6 +32,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import app.featherclip.keyboard.Dictionary
 import app.featherclip.keyboard.FeatherKeyboard
+import app.featherclip.keyboard.SafeApps
 import java.io.File
 
 /** Settings › Keyboard: turning the FeatherClip keyboard on, and how it types. */
@@ -44,6 +55,8 @@ fun KeyboardPage(state: AppState) {
     }
     var adding by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<String?>(null) }
+    var pickingApps by remember { mutableStateOf(false) }
+    var pickingKeyboard by remember { mutableStateOf(false) }
 
     Section("Setup")
     SettingsCard(
@@ -74,6 +87,74 @@ fun KeyboardPage(state: AppState) {
                 "Only words you keep after undoing a correction are remembered, on this phone.",
         ),
     )
+
+    Section("Bank apps", Modifier.padding(top = 10.dp))
+    val bankApps = remember(version) { SafeApps.apps(context) }
+    val fallback = remember(version, state.resumeTick) { SafeApps.fallback(context) }
+    val capture = remember(state.resumeTick) { captureEnabled(context) }
+    val switching = flag(SafeApps.ENABLED, true)
+    SettingsCard(
+        listOfNotNull(
+            SRow(
+                "Switch keyboards in bank apps", "shield", "green",
+                "Many banks only accept the phone's own keyboard",
+                Trail.Toggle(switching) { set(SafeApps.ENABLED, it) },
+            ),
+            if (switching) SRow(
+                "Apps", "phone", "blue",
+                if (bankApps.isEmpty()) "None picked" else "${bankApps.size} picked",
+                Trail.Open(),
+            ) { pickingApps = true } else null,
+            if (switching) SRow(
+                "Keyboard to use there", "font", "purple",
+                fallback?.loadLabel(context.packageManager)?.toString() ?: "Turn on another keyboard first",
+                Trail.Open(),
+            ) { pickingKeyboard = true } else null,
+            if (switching && !capture) SRow(
+                "Switch back afterwards", "rocket", "yellow",
+                "Turn on background capture so FeatherClip comes back when you leave the bank app",
+                Trail.Open("Off"),
+            ) { openCaptureSettings(context) } else null,
+        ),
+    )
+    InfoBox(
+        AnnotatedString(
+            "Banks check the keyboard against their own list (usually Samsung Keyboard and Gboard) and refuse any other, " +
+                "so no keyboard can make itself accepted. FeatherClip steps aside instead: in these apps it switches to " +
+                "your phone's keyboard, and switches back when you leave.",
+        ),
+    )
+    if (pickingApps) BankAppsDialog(bankApps, onDismiss = { pickingApps = false }) {
+        SafeApps.setApps(context, it)
+        pickingApps = false
+        version++
+    }
+    if (pickingKeyboard) {
+        val others = remember { SafeApps.otherKeyboards(context) }
+        AlertDialog(
+            onDismissRequest = { pickingKeyboard = false },
+            title = { Text("Keyboard to use in bank apps") },
+            text = {
+                Column {
+                    others.forEach { ime ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                prefs.edit().putString(SafeApps.FALLBACK, ime.id).apply()
+                                pickingKeyboard = false
+                                version++
+                            }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(ime.id == fallback?.id, null)
+                            Text(ime.loadLabel(context.packageManager).toString(), Modifier.padding(start = 10.dp))
+                        }
+                    }
+                    if (others.isEmpty()) Text("Turn on another keyboard in Android's keyboard settings first.")
+                }
+            },
+            confirmButton = { TextButton({ pickingKeyboard = false }) { Text("Close") } },
+        )
+    }
 
     Section("Typing", Modifier.padding(top = 10.dp))
     SettingsCard(
@@ -206,6 +287,42 @@ fun KeyboardPage(state: AppState) {
         },
     )
     InfoBox(AnnotatedString("Both languages work at once, so you can mix English and Portuguese in one message."))
+}
+
+@Composable
+private fun BankAppsDialog(picked: Set<String>, onDismiss: () -> Unit, onSave: (Set<String>) -> Unit) {
+    val context = LocalContext.current
+    val apps = remember { SafeApps.launcherApps(context) }
+    val chosen = remember { mutableStateListOf<String>().apply { addAll(picked) } }
+    var query by remember { mutableStateOf("") }
+    // Picked apps first, then known banks, then the rest by name.
+    val shown = remember(query) {
+        apps.filter { query.isBlank() || it.second.contains(query, ignoreCase = true) }
+            .sortedBy { (pkg, _) -> if (pkg in picked) 0 else if (pkg in SafeApps.KNOWN) 1 else 2 }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Bank apps") },
+        text = {
+            Column {
+                OutlinedTextField(query, { query = it }, label = { Text("Search apps") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                LazyColumn(Modifier.heightIn(max = 380.dp).padding(top = 8.dp)) {
+                    items(shown, key = { it.first }) { (pkg, name) ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { if (pkg in chosen) chosen.remove(pkg) else chosen.add(pkg) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(pkg in chosen, null)
+                            Text(name, Modifier.padding(start = 10.dp))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ onSave(chosen.toSet()) }) { Text("Save") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

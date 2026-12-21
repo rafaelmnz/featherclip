@@ -135,6 +135,9 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     private class Undo(val typed: String, val corrected: String, var separator: String)
 
+    /** The app asked for no learning (incognito tabs, private fields). */
+    private var incognito = false
+
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { onClipboardChanged() }
 
     override fun onCreate() {
@@ -190,7 +193,12 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     override fun onStartInputView(editor: EditorInfo, restarting: Boolean) {
         super.onStartInputView(editor, restarting)
+        // Bank apps that refuse other keyboards get the phone's own keyboard instead.
+        SafeApps.handOffFromKeyboard(this, editor.packageName)?.let { id ->
+            runCatching { switchInputMethod(id) }.onSuccess { return }
+        }
         info = editor
+        incognito = editor.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
         cursor = editor.initialSelEnd
         selectionStart = editor.initialSelStart
         word.clear()
@@ -462,7 +470,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
             val expected = undo.corrected + undo.separator
             if (ic.getTextBeforeCursor(expected.length, 0)?.toString() == expected) {
                 ic.deleteSurroundingText(expected.length, 0)
-                dictionary?.let { dictionary -> worker.execute { dictionary.learn(undo.typed) } }
+                if (!incognito) dictionary?.let { dictionary -> worker.execute { dictionary.learn(undo.typed) } }
                 word.append(undo.typed)
                 ic.setComposingText(word, 1)
                 requestSuggestions()
@@ -536,7 +544,7 @@ class FeatherKeyboard : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun pick(index: Int) {
         val ic = currentInputConnection ?: return
         val choice = ui.suggestions.getOrNull(index) ?: return
-        if (index == 0 && choice == word.toString()) dictionary?.let { d -> worker.execute { d.learn(choice) } }
+        if (index == 0 && choice == word.toString() && !incognito) dictionary?.let { d -> worker.execute { d.learn(choice) } }
         ic.beginBatchEdit()
         if (index == ui.emojiSlot) {
             // The word stays (corrected, as space would), followed by the emoji.

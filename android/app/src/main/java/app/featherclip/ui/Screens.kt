@@ -526,7 +526,7 @@ fun captureEnabled(context: Context): Boolean {
 private fun unrestrictedBattery(context: Context) =
     context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
 
-private fun openCaptureSettings(context: Context) {
+fun openCaptureSettings(context: Context) {
     val details = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
         .putExtra(Intent.EXTRA_COMPONENT_NAME, ComponentName(context, CaptureService::class.java).flattenToString())
     runCatching { context.startActivity(details) }
