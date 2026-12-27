@@ -68,7 +68,7 @@ Dark (stored as `theme-mode` 0/1/2, default System); System follows the OS throu
 | `g-blue` / `-bg` / `-fg` | `#1a73e8` / `#d3e3fd` / `#041e49` | `#a8c7fa` / `#0842a0` / `#d3e3fd` | Text clips, device and dialog circles, pairing code (first four characters), info banner |
 | `g-green` / `-bg` / `-fg` | `#1e8e3e` / `#c4eed0` / `#072711` | `#6dd58c` / `#0f5223` / `#c4eed0` | Link clips, "This device" tag, online dot, "End-to-end encrypted" chip, pairing code (last four) |
 | `g-yellow` / `-bg` / `-fg` | `#e37400` / `#fef0c7` / `#3b2500` | `#fdd663` / `#593e00` / `#fef0c7` | HTML clips |
-| `g-red` / `-bg` / `-fg` | `#d93025` / `#fce8e6` / `#410e0b` | `#f2b8b5` / `#690d07` / `#fce8e6` | Image clips, Delete, Forget, Quit, danger pill (white text), errors |
+| `g-red` / `-bg` / `-fg` | `#d93025` / `#fce8e6` / `#410e0b` | `#f2b8b5` / `#690d07` / `#fce8e6` | Image clips, Delete, Forget, Quit, danger pill, errors |
 
 Colours outside `Palette`, all in the Slint file:
 
@@ -195,7 +195,7 @@ Label 13.5px, 600, centred. Variants:
 | default | `selected`; hover `surface-high` | `on-selected` |
 | `primary` | `primary`; pressed `primary.darker(0.1)` | `on-primary` |
 | `flat` | transparent; hover `surface-high` | `on-selected` |
-| `danger` | `g-red` | `#ffffff` |
+| `danger` | `g-red` | `#ffffff` (dark `#601410`) |
 | disabled | `surface-high` | `muted` |
 
 ### StepperButton
@@ -473,6 +473,14 @@ Group titles, then rows as *label* (action, icon, tint), default or range.
   for images), same style. Rows: Copy, Cut, Edit (images: Open image), Copy text (images
   only, OCR), Pin / Unpin, Delete or "Delete selected (N)" (`delete`, `g-red`). Rows are
   clamped 6px inside the window.
+- **Pinned clip question:** deleting (menu or Delete key) or cutting a pinned clip, or
+  deleting marked clips with a pinned one among them, asks first. `#0000007a` over the whole
+  panel and a centred card: width `min(420, window − 32)`, radius 28, `surface`, 1px
+  `outline-subtle`, dialog shadow, padding 24, spacing 14. A 40px `g-red-bg` circle with a
+  20px `g-red` `delete` (or `cut`) icon and the title ("Delete pinned clip?", "Delete 3
+  clips?", "Cut pinned clip?", 20px 700), one line of `muted` 14px text, then flat "Cancel"
+  and danger "Delete" / "Cut". Return confirms, Escape or a click outside cancels, and a held
+  Delete key never answers it. Unpinned clips are deleted right away.
 - **Tiles strip** (y 66 to window − 12, clipped, scrolls horizontally): tiles are square,
   `card-size = max(172, window height − 92)`, 14px apart, starting at x 18. Pinned clips
   come first. When there are pinned and unpinned clips, a 14px extra gap holds a divider:
@@ -582,7 +590,8 @@ Same tokens and component specs, rebuilt in Compose. Font: the system default
 - **History cards** (`History.kt`): a staggered grid (12dp gaps). Cards have radius 20, a
   52dp tonal header (kind 15.5sp bold, age 12sp at alpha 0.75), a 34dp badge circle and a
   24dp pin circle, as on the desktop. Image badges are 24dp `#cc1f1f1f` chips. Long press
-  opens a bottom sheet of actions.
+  opens a bottom sheet of actions. Deleting or cutting a pinned clip asks first in an alert
+  dialog ("Delete pinned clip?").
 - **Notification sound:** Settings › Sync › *Notification sound* opens a dialog "Tap a sound
   to hear it" with the same seven sounds: rows with a 20dp ring (2dp border, 10dp
   `primary` dot), name 15sp and description 12sp; a tap selects and plays; "Done" closes.

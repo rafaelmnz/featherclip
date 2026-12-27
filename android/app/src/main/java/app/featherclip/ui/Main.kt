@@ -94,6 +94,18 @@ fun FeatherRoot(state: AppState) {
         ) { Snackbar(it, containerColor = fc.text, contentColor = fc.bg, shape = RoundedCornerShape(14.dp)) }
     }
     ImageAppPicker(state, context)
+    state.pinnedRemoval?.let { removal ->
+        Confirm(
+            if (removal.cut) "Cut pinned clip?" else "Delete pinned clip?",
+            when {
+                removal.cut -> "It goes to the clipboard, but leaves the history here and on any paired devices."
+                removal.item.kind == "file" -> "Its saved file is deleted too, here and on any paired devices."
+                else -> "It is deleted here and on any paired devices."
+            },
+            if (removal.cut) "Cut" else "Delete",
+            onConfirm = { state.remove(removal) },
+        ) { state.pinnedRemoval = null }
+    }
     BackHandler(enabled = state.stack.size > 1 || state.query.isNotEmpty()) { state.back() }
     state.openFile = { item -> openFile(context, state, item) }
 }

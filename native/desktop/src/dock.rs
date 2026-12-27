@@ -40,6 +40,7 @@ impl HistoryInput {
                     && ui.get_showing_clips()
                     && !ui.get_menu_open()
                     && !ui.get_entry_menu_open()
+                    && !ui.get_confirm_open()
                     && cursor.is_none_or(|(_, y)| {
                         (ui.get_cards_top()..ui.get_cards_bottom()).contains(&(y / window.scale_factor()))
                     }) =>

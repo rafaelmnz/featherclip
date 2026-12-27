@@ -34,6 +34,9 @@ enum class Screen(val title: String) {
 /** Joining a device: type the code it shows (or scan its QR code), then wait for its "Allow". */
 enum class JoinStep { Idle, Searching, Waiting }
 
+/** Deleting ([cut] false) or cutting a pinned clip. */
+data class PinnedRemoval(val item: ClipItem, val cut: Boolean)
+
 data class Transfer(val received: Long, val total: Long)
 
 class AppState(private val context: Context, val scope: CoroutineScope) {
@@ -68,6 +71,9 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
 
     /** "Open image" waiting for the person to pick an app. */
     var imageChoice by mutableStateOf<ImageChoice?>(null)
+
+    /** A pinned clip about to be deleted or cut, waiting for the person's yes. */
+    var pinnedRemoval by mutableStateOf<PinnedRemoval?>(null)
 
     /** Opens a file clip or link with another app (set by the UI). */
     var openFile: (ClipItem) -> Unit = {}
@@ -222,7 +228,22 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
         if (!quiet) withContext(Dispatchers.Main) { message("Copied") }
     }
 
-    fun cut(item: ClipItem) = io {
+    /** Cuts a clip; a pinned one asks first, because cutting takes it out of the history. */
+    fun cut(item: ClipItem) {
+        if (item.pinned) pinnedRemoval = PinnedRemoval(item, cut = true) else cutNow(item)
+    }
+
+    /** Deletes a clip; a pinned one asks first. */
+    fun delete(item: ClipItem) {
+        if (item.pinned) pinnedRemoval = PinnedRemoval(item, cut = false) else deleteNow(item)
+    }
+
+    /** The person said yes to [pinnedRemoval]. */
+    fun remove(removal: PinnedRemoval) {
+        if (removal.cut) cutNow(removal.item) else deleteNow(removal.item)
+    }
+
+    private fun cutNow(item: ClipItem) = io {
         val clip = Native.obj("clip", "id" to item.id)
         Clipboard.writeText(context, clip.optString("body"), sensitive = clip.optBoolean("private"))
         Native.request("delete", "id" to item.id)
@@ -235,7 +256,7 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
         refresh()
     }
 
-    fun delete(item: ClipItem) = io {
+    private fun deleteNow(item: ClipItem) = io {
         if (pref("clear-phone-clipboard", "1") == "1" && item.kind != "file") {
             runCatching {
                 if (item.kind == "image") {

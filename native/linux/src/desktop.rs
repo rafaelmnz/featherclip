@@ -784,6 +784,7 @@ impl HistoryDock {
             }
             ui.set_menu_open(false);
             ui.set_entry_menu_open(false);
+            ui.set_confirm_open(false);
         }
         state.open = open;
         let from = state.reveal;

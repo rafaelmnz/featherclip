@@ -969,6 +969,12 @@ impl<P: Platform> App<P> {
         };
         ui.set_marks(screens::model(marks));
         ui.set_marked_count(marked.len() as i32);
+        let pinned = ui
+            .get_items()
+            .iter()
+            .filter(|row| row.pinned && marked.contains(&row.id))
+            .count();
+        ui.set_marked_pinned_count(pinned as i32);
     }
 
     fn select_history(&self, index: i32, control: bool, shift: bool) {

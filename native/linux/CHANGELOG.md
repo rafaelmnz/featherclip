@@ -1,5 +1,9 @@
 # FeatherClip changelog
 
+## Next
+
+- Deleting or cutting a pinned clip asks first, on every platform. On the desktop this also covers the Delete key and deleting several clips when a pinned one is among them.
+
 ## 0.9.3
 
 - Android: a FeatherClip Edge panel on Samsung Galaxy phones shows your recent clips; tap one to copy it. (Samsung tablets and foldables only allow their own panels.)

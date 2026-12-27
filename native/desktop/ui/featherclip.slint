@@ -236,7 +236,7 @@ component PillButton inherits Rectangle {
         font-size: 13.5px;
         font-weight: 600;
         color: !root.enabled ? Palette.muted
-            : root.danger ? #ffffff
+            : root.danger ? (Palette.dark ? #601410 : #ffffff)
             : root.primary ? Palette.on-primary
             : Palette.on-selected;
         horizontal-alignment: center; vertical-alignment: center;
@@ -1625,6 +1625,7 @@ export component HistoryWindow inherits Window {
     default-font-family: root.font-family;
     in property <[bool]> marks;
     in property <int> marked-count;
+    in property <int> marked-pinned-count;
     in property <int> pinned-count;
     property <length> card-size: max(172px, root.height - 92px);
     property <length> card-step: card-size + 14px;
@@ -1646,6 +1647,8 @@ export component HistoryWindow inherits Window {
     in property <int> scroll-sensitivity: 115;
     in-out property <bool> menu-open;
     in-out property <bool> entry-menu-open;
+    // The question before a pinned clip is deleted or cut.
+    in-out property <bool> confirm-open;
     out property <int> first-visible: max(0, floor((-cards.content-x - 18px - root.divider-gap) / root.card-step));
     out property <int> visible-count: ceil(root.width / root.card-step) + 2;
     callback search(string);
@@ -1691,10 +1694,52 @@ export component HistoryWindow inherits Window {
     property <int> entry-id;
     property <bool> entry-pinned;
     property <bool> entry-image;
+    property <bool> entry-file;
     property <bool> entry-marked;
     property <length> menu-x;
     property <length> menu-y;
     property <int> character-panel;
+
+    // What the open question is about.
+    property <int> confirm-id;
+    property <bool> confirm-selection;
+    property <bool> confirm-cut;
+    property <bool> confirm-file;
+
+    // Deletes a clip (or the marked clips), asking first when a pinned one is among them.
+    function request-remove(id: int, pinned: bool, file: bool, selection: bool) {
+        if selection ? root.marked-pinned-count > 0 : pinned {
+            root.confirm-id = id;
+            root.confirm-selection = selection;
+            root.confirm-cut = false;
+            root.confirm-file = file && (!selection || root.marked-count == 1);
+            root.confirm-open = true;
+        } else {
+            root.remove-item(id, selection);
+        }
+    }
+
+    // Cutting takes the clip out of the history too, so a pinned one asks the same way.
+    function request-cut(id: int, pinned: bool) {
+        if pinned {
+            root.confirm-id = id;
+            root.confirm-selection = false;
+            root.confirm-cut = true;
+            root.confirm-file = false;
+            root.confirm-open = true;
+        } else {
+            root.cut(id);
+        }
+    }
+
+    function confirm-accept() {
+        root.confirm-open = false;
+        if root.confirm-cut {
+            root.cut(root.confirm-id);
+        } else {
+            root.remove-item(root.confirm-id, root.confirm-selection);
+        }
+    }
 
     // Top bar: brand mark in the left corner, settings in the right corner, and the
     // search (with its type filter), the panel switcher and Add centred between them.
@@ -1745,7 +1790,7 @@ export component HistoryWindow inherits Window {
     }
 
     engage-search => {
-        if root.character-panel != 0 { return; }
+        if root.character-panel != 0 || root.confirm-open { return; }
         root.in-search = true;
     }
 
@@ -1756,6 +1801,15 @@ export component HistoryWindow inherits Window {
     }
 
     function handle-navigation(event: KeyEvent) -> EventResult {
+        if root.confirm-open {
+            // The question takes every key. A held Delete or Return must not answer it.
+            if event.text == Key.Escape {
+                root.confirm-open = false;
+            } else if event.text == Key.Return && !event.repeat {
+                root.confirm-accept();
+            }
+            return accept;
+        }
         if event.text == Key.Escape {
             if root.dragging {
                 root.cancel-drag();
@@ -1808,7 +1862,8 @@ export component HistoryWindow inherits Window {
             }
             if !event.repeat {
                 if root.marks.length == 0 || root.marked-count > 0 {
-                    root.remove-item(root.items[root.selected-index].id, root.marks.length > 0);
+                    let item = root.items[root.selected-index];
+                    root.request-remove(item.id, item.pinned, item.kind == "file", root.marks.length > 0);
                 }
             } else if root.marks.length == 0 {
                 // Held down: keep deleting clip after clip, stepping over pinned ones.
@@ -2107,6 +2162,7 @@ export component HistoryWindow inherits Window {
                         root.entry-id = self.item.id;
                         root.entry-pinned = self.item.pinned;
                         root.entry-image = self.item.kind == "image";
+                        root.entry-file = self.item.kind == "file";
                         root.menu-x = clamp(self.x + dx, 6px, max(6px, root.width - root.entry-menu-width - 6px));
                         root.menu-y = clamp(66px + dy, 6px, max(6px, root.height - root.entry-menu-height - 6px));
                         root.entry-menu-open = true;
@@ -2188,14 +2244,61 @@ export component HistoryWindow inherits Window {
                 VerticalLayout {
                     padding: 6px; spacing: 2px;
                     DockMenuRow { label: "Copy"; icon: "copy"; choose => { root.entry-menu-open = false; root.copy(root.entry-id); } }
-                    DockMenuRow { label: "Cut"; icon: "cut"; choose => { root.entry-menu-open = false; root.cut(root.entry-id); } }
+                    DockMenuRow { label: "Cut"; icon: "cut"; choose => { root.entry-menu-open = false; root.request-cut(root.entry-id, root.entry-pinned); } }
                     DockMenuRow { label: root.entry-image ? "Open image" : "Edit"; icon: root.entry-image ? "image" : "edit"; choose => { root.entry-menu-open = false; root.detail(root.entry-id); } }
                     if root.entry-image : DockMenuRow { label: "Copy text"; icon: "text"; choose => { root.entry-menu-open = false; root.copy-image-text(root.entry-id); } }
                     DockMenuRow { label: root.entry-pinned ? "Unpin" : "Pin"; icon: "pin"; choose => { root.entry-menu-open = false; root.toggle-pin(root.entry-id); } }
                     DockMenuRow {
                         label: root.entry-marked && root.marked-count > 1 ? "Delete selected (" + root.marked-count + ")" : "Delete";
                         icon: "delete"; tint: Palette.g-red;
-                        choose => { root.entry-menu-open = false; root.remove-item(root.entry-id, root.entry-marked); }
+                        choose => { root.entry-menu-open = false; root.request-remove(root.entry-id, root.entry-pinned, root.entry-file, root.entry-marked); }
+                    }
+                }
+            }
+
+            if root.confirm-open : Rectangle {
+                width: parent.width; height: parent.height;
+                border-top-left-radius: 28px; border-top-right-radius: 28px;
+                background: #0000007a;
+                TouchArea { clicked => { root.confirm-open = false; } }
+                Rectangle {
+                    x: (parent.width - self.width) / 2; y: (root.height - self.height) / 2;
+                    width: min(420px, parent.width - 32px); height: confirm-layout.preferred-height;
+                    border-radius: 28px; border-width: 1px; border-color: Palette.outline-subtle;
+                    background: Palette.surface;
+                    drop-shadow-color: #00000033; drop-shadow-blur: 24px; drop-shadow-offset-y: 8px;
+                    TouchArea {}
+                    confirm-layout := VerticalLayout {
+                        padding: 24px; spacing: 14px;
+                        HorizontalLayout {
+                            height: 40px; spacing: 14px; cross-axis-alignment: center;
+                            Rectangle {
+                                width: 40px; height: 40px; border-radius: 20px; background: Palette.g-red-bg;
+                                Icon { name: root.confirm-cut ? "cut" : "delete"; tint: Palette.g-red; width: 20px; height: 20px; x: 10px; y: 10px; }
+                            }
+                            Text {
+                                text: root.confirm-cut ? "Cut pinned clip?"
+                                    : !root.confirm-selection || root.marked-count == 1 ? "Delete pinned clip?"
+                                    : root.marked-pinned-count == root.marked-count ? "Delete " + root.marked-count + " pinned clips?"
+                                    : "Delete " + root.marked-count + " clips?";
+                                color: Palette.text; font-size: 20px; font-weight: 700; horizontal-stretch: 1; overflow: elide;
+                            }
+                        }
+                        Text {
+                            width: parent.width - 48px;
+                            text: root.confirm-cut ? "It goes to the clipboard, but leaves the history here and on any paired devices."
+                                : root.confirm-file ? "Its saved file is deleted too, here and on any paired devices."
+                                : !root.confirm-selection || root.marked-count == 1 ? "It is deleted here and on any paired devices."
+                                : root.marked-pinned-count == root.marked-count ? "They are deleted here and on any paired devices."
+                                : root.marked-pinned-count + (root.marked-pinned-count == 1 ? " of them is pinned." : " of them are pinned.")
+                                    + " All are deleted here and on any paired devices.";
+                            color: Palette.muted; font-size: 14px; wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: end; spacing: 8px;
+                            PillButton { label: "Cancel"; flat: true; height: 40px; clicked => { root.confirm-open = false; } }
+                            PillButton { label: root.confirm-cut ? "Cut" : "Delete"; danger: true; height: 40px; clicked => { root.confirm-accept(); } }
+                        }
                     }
                 }
             }

@@ -115,7 +115,7 @@ fn search_and_clips_have_their_own_keys() {
 }
 
 #[test]
-fn holding_delete_removes_clip_after_clip_but_not_pinned_ones() {
+fn holding_delete_asks_for_a_pinned_clip_and_steps_over_the_others() {
     let _ = slint::platform::set_platform(Box::new(Headless));
     let ui = HistoryWindow::new().unwrap();
     ui.window().set_size(slint::PhysicalSize::new(1400, 354));
@@ -144,9 +144,22 @@ fn holding_delete_removes_clip_after_clip_but_not_pinned_ones() {
         ui.window().dispatch_event(WindowEvent::KeyPressRepeated { text: delete.clone() });
     }
     ui.window().dispatch_event(WindowEvent::KeyReleased { text: delete });
-    // The first press deletes the selected (pinned) clip; holding steps over nothing pinned
-    // here, so the rest go one by one. Add a second pinned clip to check the skip.
-    assert_eq!(*removed.borrow(), [1, 2, 3, 4, 5]);
+    // The selected clip is pinned: the first press asks, and holding neither answers nor
+    // deletes anything behind the question.
+    assert!(ui.get_confirm_open());
+    assert!(removed.borrow().is_empty());
+    key(&ui, Key::Escape);
+    assert!(!ui.get_confirm_open());
+    assert!(removed.borrow().is_empty());
+    // Asked again, typing and arrows go nowhere, and Return deletes it.
+    key(&ui, Key::Delete);
+    press(&ui, "a".into());
+    key(&ui, Key::RightArrow);
+    assert_eq!(ui.get_selected_index(), 0);
+    assert!(removed.borrow().is_empty());
+    key(&ui, Key::Return);
+    assert!(!ui.get_confirm_open());
+    assert_eq!(*removed.borrow(), [1]);
 
     let mut rows: Vec<HistoryRow> = (10..=13).map(|id| row(id, "clip")).collect();
     rows[1].pinned = true;
@@ -160,6 +173,44 @@ fn holding_delete_removes_clip_after_clip_but_not_pinned_ones() {
     assert_eq!(*removed.borrow(), [10, 12, 13]);
     assert_eq!(model.row_count(), 1);
     assert!(model.row_data(0).unwrap().pinned);
+}
+
+/// Deleting marked clips asks only when a pinned one is among them. Renders the question
+/// when FEATHERCLIP_RENDER_DIR is set.
+#[test]
+fn deleting_marked_clips_asks_when_one_is_pinned() {
+    let _ = slint::platform::set_platform(Box::new(Headless));
+    let ui = HistoryWindow::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1400, 354));
+    let mut rows: Vec<HistoryRow> = (1..=5).map(|id| row(id, "clip")).collect();
+    rows[0].pinned = true;
+    ui.set_items(ModelRc::new(VecModel::from(rows)));
+    ui.set_pinned_count(1);
+    let removed = Rc::new(RefCell::new(Vec::new()));
+    let r = removed.clone();
+    ui.on_remove_item(move |id, selection| r.borrow_mut().push((id, selection)));
+    ui.show().unwrap();
+    ui.invoke_focus_search();
+    ui.set_marks(ModelRc::new(VecModel::from(vec![false, true, true, false, false])));
+    ui.set_marked_count(2);
+    key(&ui, Key::Delete);
+    assert!(!ui.get_confirm_open());
+    assert_eq!(*removed.borrow(), [(1, true)]);
+    ui.set_marks(ModelRc::new(VecModel::from(vec![true, true, true, false, false])));
+    ui.set_marked_count(3);
+    ui.set_marked_pinned_count(1);
+    key(&ui, Key::Delete);
+    assert!(ui.get_confirm_open());
+    assert_eq!(removed.borrow().len(), 1);
+    if let Some(dir) = std::env::var_os("FEATHERCLIP_RENDER_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        save_render(1400, 354, &dir.join("confirm-selection.png"));
+        ui.window().set_size(slint::PhysicalSize::new(1400, 290));
+        ui.global::<crate::Palette>().set_dark(true);
+        save_render(1400, 290, &dir.join("confirm-selection-dark-290.png"));
+    }
+    key(&ui, Key::Return);
+    assert_eq!(*removed.borrow(), [(1, true), (1, true)]);
 }
 
 /// Renders the emoji picker with the pointer resting on a character, for a visual check of
