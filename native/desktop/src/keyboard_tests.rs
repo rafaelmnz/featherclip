@@ -115,6 +115,67 @@ fn search_and_clips_have_their_own_keys() {
 }
 
 #[test]
+fn scrolling_moves_the_strip_and_keeps_the_selection_on_screen() {
+    let _ = slint::platform::set_platform(Box::new(Headless));
+    let ui = HistoryWindow::new().unwrap();
+    // Cards are 262 px, 276 px apart: four are entirely visible in 1400 px.
+    ui.window().set_size(slint::PhysicalSize::new(1400, 354));
+    let mut rows: Vec<HistoryRow> = (1..=40).map(|id| row(id, "clip")).collect();
+    rows[0].pinned = true;
+    rows[1].pinned = true;
+    ui.set_pinned_count(2);
+    ui.set_items(ModelRc::new(VecModel::from(rows)));
+    let loads = Rc::new(RefCell::new(0));
+    let count = loads.clone();
+    ui.on_load_more(move || *count.borrow_mut() += 1);
+    ui.show().unwrap();
+    ui.invoke_focus_search();
+
+    // Half a clip twice is one clip; the selection only moves when it would leave the screen.
+    ui.invoke_scroll_history(0.5, false);
+    ui.invoke_scroll_history(0.5, false);
+    assert_eq!((ui.get_first_visible(), ui.get_selected_index()), (0, 1));
+    ui.invoke_scroll_history(9., false);
+    assert_eq!((ui.get_first_visible(), ui.get_selected_index()), (9, 10));
+    // Back up: the last clip clear of the strip's margin is selected.
+    ui.invoke_scroll_history(-7., false);
+    assert_eq!(ui.get_selected_index(), 6);
+    // Arrow keys go on from there.
+    key(&ui, Key::RightArrow);
+    assert_eq!(ui.get_selected_index(), 7);
+
+    // Notches add up while the strip still glides.
+    ui.invoke_scroll_history(-100., false);
+    assert_eq!((ui.get_first_visible(), ui.get_selected_index()), (0, 0));
+    ui.invoke_scroll_history(5., true);
+    ui.invoke_scroll_history(5., true);
+    assert_eq!(ui.get_selected_index(), 10);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.get_first_visible(), 9);
+
+    // The next page is asked for before the end; without one, the end selects the last clip.
+    assert_eq!(*loads.borrow(), 0);
+    ui.set_can_load_more(true);
+    ui.invoke_scroll_history(22., false);
+    assert_eq!(*loads.borrow(), 1);
+    ui.set_can_load_more(false);
+    ui.invoke_scroll_history(100., false);
+    assert_eq!(ui.get_selected_index(), 39);
+
+    // With every clip on screen, scrolling moves the selection.
+    ui.set_pinned_count(0);
+    ui.set_items(ModelRc::new(VecModel::from((1..=4).map(|id| row(id, "clip")).collect::<Vec<_>>())));
+    slint::platform::update_timers_and_animations();
+    ui.invoke_scroll_history(-100., false);
+    assert_eq!(ui.get_selected_index(), 0);
+    ui.invoke_scroll_history(2.5, true);
+    assert_eq!(ui.get_selected_index(), 2);
+    ui.invoke_scroll_history(0.5, true);
+    assert_eq!(ui.get_selected_index(), 3);
+}
+
+#[test]
 fn holding_delete_removes_clip_after_clip_but_not_pinned_ones() {
     let _ = slint::platform::set_platform(Box::new(Headless));
     let ui = HistoryWindow::new().unwrap();

@@ -1683,7 +1683,19 @@ export component HistoryWindow inherits Window {
     changed visible-count => { root.refresh-previews(); }
     changed items => {
         root.selected-index = max(0, min(root.selected-index, root.items.length - 1));
-        cards.content-x = clamp(cards.content-x, cards.width - cards.content-width, 0px);
+        let target = clamp(root.strip-target, cards.width - cards.content-width, 0px);
+        if target != root.strip-target {
+            root.place-strip(target, 0ms);
+        }
+    }
+
+    // Where the strip is heading: `cards.content-x` lags behind it while a wheel notch glides.
+    property <length> strip-target;
+    property <duration> strip-glide;
+    function place-strip(target: length, glide: duration) {
+        root.strip-glide = glide;
+        root.strip-target = target;
+        cards.content-x = target;
     }
 
     property <int> active-filter;
@@ -1772,7 +1784,7 @@ export component HistoryWindow inherits Window {
             } else if search-field.text != "" || root.in-search {
                 if search-field.text != "" {
                     search-field.text = "";
-                    cards.content-x = 0px;
+                    root.place-strip(0px, 0ms);
                     root.selected-index = 0;
                     root.search("");
                 }
@@ -1887,23 +1899,65 @@ export component HistoryWindow inherits Window {
         }
         root.selected-index = clamp(index, 0, root.items.length - 1);
         let left = root.card-left(root.selected-index);
-        if left + cards.content-x < 18px {
-            cards.content-x = 18px - left;
-        } else if left + root.card-size + cards.content-x > cards.width - 18px {
-            cards.content-x = max(cards.width - cards.content-width, cards.width - root.card-size - 18px - left);
+        if left + root.strip-target < 18px {
+            root.place-strip(18px - left, 0ms);
+        } else if left + root.card-size + root.strip-target > cards.width - 18px {
+            root.place-strip(max(cards.width - cards.content-width, cards.width - root.card-size - 18px - left), 0ms);
         }
     }
 
     out property <bool> showing-clips: root.character-panel == 0;
     out property <length> cards-top: cards.y;
     out property <length> cards-bottom: cards.y + cards.height;
-    callback scroll-history(int);
-    scroll-history(direction) => {
+    // The first and last clip that are entirely on screen once the strip reaches its target.
+    function first-whole-clip() -> int {
+        let index = ceil((-root.strip-target - 0.1px) / root.card-step);
+        return index < root.pinned-count ? index
+            : max(root.pinned-count, ceil((-root.strip-target - root.divider-gap - 0.1px) / root.card-step));
+    }
+    function last-whole-clip() -> int {
+        let room = cards.width - 36px - root.card-size - root.strip-target + 0.1px;
+        let index = floor(room / root.card-step);
+        return index < root.pinned-count ? index
+            : max(root.pinned-count - 1, floor((room - root.divider-gap) / root.card-step));
+    }
+
+    // Part of a clip scrolled so far while every clip is on screen.
+    property <float> scroll-rest;
+    // Wheel and touchpad: moves the strip by a number of clips (fractions too, positive
+    // towards older ones). The selection stays on screen, so Return pastes a visible clip.
+    callback scroll-history(float, bool);
+    scroll-history(clips, glide) => {
         root.in-search = false;
-        if root.marks.length > 0 {
-            root.navigate-cards(root.selected-index + direction, true, false);
-        } else {
-            root.navigate-cards(root.selected-index + direction, false, false);
+        if root.items.length == 0 {
+            return;
+        }
+        let end = cards.width - cards.content-width;
+        if end >= 0px {
+            // Nothing to scroll: move the selection instead.
+            root.scroll-rest = root.scroll-rest * clips < 0 ? clips : root.scroll-rest + clips;
+            let whole = root.scroll-rest < 0 ? ceil(root.scroll-rest) : floor(root.scroll-rest);
+            if whole != 0 {
+                root.scroll-rest -= whole;
+                root.navigate-cards(root.selected-index + whole, root.marks.length > 0, false);
+            }
+            return;
+        }
+        root.place-strip(clamp(root.strip-target - clips * root.card-step, end, 0px), glide ? 120ms : 0ms);
+        let last = root.items.length - 1;
+        // Reaching either end selects its clip.
+        let next = clips < 0 && root.strip-target >= 0px ? 0
+            : clips > 0 && root.strip-target <= end && !root.can-load-more ? last
+            : clamp(root.selected-index, root.first-whole-clip(), root.last-whole-clip());
+        if next != root.selected-index {
+            if root.marks.length == 0 {
+                root.select-card(clamp(next, 0, last), false, false);
+            }
+            root.selected-index = clamp(next, 0, last);
+        }
+        // Fetch the next page a screen early, so a fast scroll doesn't stop at its edge.
+        if root.can-load-more && root.strip-target < end + cards.width {
+            root.load-more();
         }
     }
 
@@ -1995,7 +2049,7 @@ export component HistoryWindow inherits Window {
                             return;
                         }
                         root.engage-search();
-                        cards.content-x = 0px;
+                        root.place-strip(0px, 0ms);
                         root.selected-index = 0;
                         root.search(self.text);
                     }
@@ -2071,6 +2125,7 @@ export component HistoryWindow inherits Window {
                 x: 0; y: 66px; width: parent.width; height: max(0px, root.height - self.y - 12px);
                 clip: true;
                 property <length> content-x;
+                animate content-x { duration: root.strip-glide; easing: ease-out; }
                 property <length> content-width: max(self.width, 36px + root.items.length * root.card-step - 14px + root.divider-gap);
                 if root.has-divider : Rectangle {
                     x: root.card-left(root.pinned-count) - (14px + root.divider-gap) / 2 + cards.content-x;
@@ -2170,7 +2225,7 @@ export component HistoryWindow inherits Window {
                         choose => {
                             root.active-filter = index;
                             root.menu-open = false;
-                            cards.content-x = 0px;
+                            root.place-strip(0px, 0ms);
                             root.selected-index = 0;
                             root.filter(index);
                             search-field.focus();

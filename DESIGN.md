@@ -477,7 +477,10 @@ Group titles, then rows as *label* (action, icon, tint), default or range.
   `card-size = max(172, window height − 92)`, 14px apart, starting at x 18. Pinned clips
   come first. When there are pinned and unpinned clips, a 14px extra gap holds a divider:
   2px wide, radius 1, `primary` at alpha 0.35, from y 16 to strip height − 12. Only the
-  visible tiles (+2) exist. Empty: "No matching clipboard items" (600, `muted`, centred).
+  visible tiles (+2) exist. The strip moves freely, not tile by tile: at 100 % sensitivity
+  72px of touchpad travel (either axis) passes one tile, a wheel notch two (up to four when
+  spun fast), gliding 120ms `ease-out`. The selection moves only to stay on screen, and to
+  the first or last tile at either end; when all tiles fit, scrolling moves it. Empty: "No matching clipboard items" (600, `muted`, centred).
 - **Emoji / Symbols panel:** replaces the strip (x 18, y 68, width − 36, to 14px from the
   bottom). `Characters`: radius 20, `surface`, 1px `outline-subtle`. Rows are 34px for a
   group title (13px 600 `muted`, at y 12) or 43px for glyphs. Glyph cells are 40×40, radius
