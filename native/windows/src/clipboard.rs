@@ -4,7 +4,7 @@
 use crate::{app::EventMessage, win::wide};
 use featherclip_core::{
     clipboard_markup,
-    history::{self, Clip, Kind, MAX_IMAGE_BYTES, MAX_TEXT_BYTES},
+    history::{self, Clip, Kind, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, RUSTDESK_FORMAT, Source},
 };
 use featherclip_desktop::images::{decode_image, image_clip};
 use std::{
@@ -53,6 +53,7 @@ struct Formats {
     html: u32,
     png: u32,
     file_descriptor: u32,
+    rustdesk: u32,
 }
 
 fn formats() -> &'static Formats {
@@ -67,6 +68,7 @@ fn formats() -> &'static Formats {
             html: register(HTML),
             png: register(PNG),
             file_descriptor: register(FILE_DESCRIPTOR),
+            rustdesk: register(RUSTDESK_FORMAT),
         }
     })
 }
@@ -287,6 +289,12 @@ fn read(owner: HWND) -> Result<Option<Clip>, String> {
         }
         available.push(format);
     }
+    let source = if available.contains(&formats.rustdesk) { Source::RemoteDesktop } else { Source::Here };
+    Ok(read_contents(formats, &available)?.map(|clip| Clip { source, ..clip }))
+}
+
+/// Reads the open clipboard, which offers the `available` formats.
+fn read_contents(formats: &Formats, available: &[u32]) -> Result<Option<Clip>, String> {
     let has = |format: u32| available.contains(&format);
     if has(formats.exclude) || has(formats.viewer_ignore) || has(u32::from(CF_HDROP.0)) || has(formats.file_descriptor) {
         return Ok(None);

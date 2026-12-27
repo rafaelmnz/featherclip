@@ -85,7 +85,28 @@ pub struct Clip {
     /// (one-time codes: 10 minutes). 0 keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<i64>,
+    /// How a captured clip reached this device's clipboard. Only read by `Store::capture`.
+    #[serde(skip)]
+    pub source: Source,
 }
+
+/// How a clip reached this device's clipboard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    /// Copied on this device.
+    #[default]
+    Here,
+    /// Put there by a remote desktop session: kept in this device's history only. The other
+    /// computer's own FeatherClip syncs the clip if it should.
+    RemoteDesktop,
+    /// Not necessarily a new copy (Apple's Universal Clipboard, or what the clipboard held
+    /// before FeatherClip started): a clip the history already has is left as it is.
+    Handoff,
+}
+
+/// The clipboard format RustDesk adds to everything it copies over from the other computer,
+/// under this name on every platform (`RUSTDESK_CLIPBOARD_OWNER_FORMAT` in its source).
+pub const RUSTDESK_FORMAT: &str = "dyn.com.rustdesk.owner";
 
 /// Settings for private clips (see `Clip::private`).
 pub const PRIVATE_SYNC: &str = "private-sync";
@@ -124,6 +145,7 @@ impl Clip {
             file: None,
             private: false,
             keep: None,
+            source: Source::Here,
         }
     }
 
@@ -142,6 +164,7 @@ impl Clip {
             file: None,
             private: false,
             keep: None,
+            source: Source::Here,
         }
     }
 
@@ -382,6 +405,8 @@ const COMMON: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS history_fts USING fts5(
 /// - changes: compacted change log, one row per clip id, in modification order.
 ///   Each peer has a cursor (`peer_state.acked`) into it, so a device that was
 ///   offline receives everything it missed, and a new peer receives everything.
+/// - local_clips: clips a remote desktop session brought here. They never enter `changes`,
+///   and have random ids, so they can't collide with what peers know by the content's id.
 const SYNC: &str = "CREATE TABLE IF NOT EXISTS sync_clock (
          id INTEGER PRIMARY KEY CHECK(id=1),
          node BLOB NOT NULL,
@@ -416,6 +441,12 @@ const SYNC: &str = "CREATE TABLE IF NOT EXISTS sync_clock (
          expires_at INTEGER NOT NULL DEFAULT 0,
          local INTEGER NOT NULL DEFAULT 0
      );
+     CREATE TABLE IF NOT EXISTS local_clips (
+         uid BLOB PRIMARY KEY
+     );
+     CREATE TRIGGER IF NOT EXISTS local_gone AFTER DELETE ON history BEGIN
+         DELETE FROM local_clips WHERE uid=old.uid;
+     END;
      CREATE TRIGGER IF NOT EXISTS private_gone AFTER DELETE ON history BEGIN
          DELETE FROM private_clips WHERE uid=old.uid;
      END;
@@ -748,26 +779,36 @@ impl Store {
         let private = clip.private && clip.kind != Kind::File && clip.kind != Kind::Image;
         // Private text is never searchable: keep it out of the search index.
         let search_text = if private { "" } else { clip.search_text.as_str() };
-        let existing: Option<(i64, Vec<u8>, i64, bool)> = connection
+        let from_remote_desktop = clip.source == Source::RemoteDesktop;
+        let existing: Option<(i64, Vec<u8>, i64, bool, bool, bool)> = connection
             .prepare_cached(
                 "SELECT id,uid,received_at,
-                        id=(SELECT id FROM history ORDER BY saved_at DESC,id DESC LIMIT 1)
+                        id=(SELECT id FROM history ORDER BY saved_at DESC,id DESC LIMIT 1),
+                        EXISTS(SELECT 1 FROM local_clips l WHERE l.uid=history.uid),
+                        EXISTS(SELECT 1 FROM private_clips p WHERE p.uid=history.uid)
                  FROM history WHERE kind=?1 AND fingerprint=?2",
             )?
             .query_row(params![clip.kind.key(), fingerprint.as_bytes()], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
             })
             .optional()?;
-        if let Some((id, uid, received_at, newest)) = existing {
-            if private {
+        if let Some((id, mut uid, received_at, newest, local, was_private)) = existing {
+            let echoed = clip.source != Source::Here;
+            if private && !(echoed && was_private) {
                 mark_private(connection, &uid, clip.keep)?;
                 // Text already in the history may have been indexed before it was private.
                 connection
                     .prepare_cached("UPDATE history SET search_text='' WHERE id=?1 AND search_text<>''")?
                     .execute([id])?;
             }
+            if echoed {
+                return Ok(false);
+            }
             let echo = crate::sync::now_ms() - received_at < ECHO_WINDOW_MS;
-            if origin != Origin::Capture || clip.kind == Kind::Image || newest || echo {
+            if local && origin != Origin::Import {
+                // Copied (or added) here as well: from now on an ordinary clip.
+                uid = Self::share(connection, id, uid, clip.kind, fingerprint, private || was_private)?;
+            } else if origin != Origin::Capture || clip.kind == Kind::Image || newest || echo {
                 return Ok(false);
             }
             let clock = crate::sync::tick(connection)?;
@@ -776,7 +817,7 @@ impl Store {
                 params![id, clock],
             )?;
             crate::sync::log_change(connection, &uid, None)?;
-            crate::sync::keep_local_private(connection, &uid)?;
+            crate::sync::keep_local(connection, &uid)?;
             return Ok(true);
         }
         let mut uid = clip_uid(clip.kind, fingerprint);
@@ -787,8 +828,9 @@ impl Store {
         )?;
         // Private text gets a random id too: one derived from the text is an unkeyed
         // hash of it (a short code is quickly recovered from it), and would stay in the
-        // deletion record after the text expires.
-        if taken || private {
+        // deletion record after the text expires. So does a clip from a remote desktop
+        // session: a deletion peers still have to hear about may stand under the usual id.
+        if taken || private || from_remote_desktop {
             // An edited clip kept the id derived from its original content.
             getrandom::fill(&mut uid)?;
         }
@@ -817,9 +859,37 @@ impl Store {
         if private {
             mark_private(connection, &uid, clip.keep)?;
         }
+        if from_remote_desktop {
+            connection.execute("INSERT INTO local_clips(uid) VALUES (?1)", [&uid[..]])?;
+        }
         crate::sync::log_change(connection, &uid, None)?;
-        crate::sync::keep_local_private(connection, &uid)?;
+        crate::sync::keep_local(connection, &uid)?;
         Ok(true)
+    }
+
+    /// Makes a clip from a remote desktop session an ordinary one, under the id its content
+    /// has on every device (private text keeps its random one). Returns the id.
+    fn share(
+        connection: &Connection,
+        id: i64,
+        uid: Vec<u8>,
+        kind: Kind,
+        fingerprint: &blake3::Hash,
+        private: bool,
+    ) -> Result<Vec<u8>> {
+        connection.execute("DELETE FROM local_clips WHERE uid=?1", [&uid])?;
+        let shared = clip_uid(kind, fingerprint);
+        let taken: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM history WHERE uid=?1)",
+            [&shared[..]],
+            |row| row.get(0),
+        )?;
+        if taken || private {
+            return Ok(uid);
+        }
+        connection.execute("DELETE FROM tombstones WHERE uid=?1", [&shared[..]])?;
+        connection.execute("UPDATE history SET uid=?2 WHERE id=?1", params![id, &shared[..]])?;
+        Ok(shared.to_vec())
     }
 
     /// Removes private clips whose time is up, on every device. Returns their text, so the
@@ -969,8 +1039,21 @@ impl Store {
                     |row| row.get(0),
                 )
                 .unwrap_or(false);
+            if self.brought_by_remote_desktop(id) {
+                clip.source = Source::RemoteDesktop;
+            }
             clip
         }))
+    }
+
+    fn brought_by_remote_desktop(&self, id: i32) -> bool {
+        self.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_clips l JOIN history h ON h.uid=l.uid WHERE h.id=?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap_or(false)
     }
 
     /// When a clip was saved (unix seconds).
@@ -1033,7 +1116,7 @@ impl Store {
                 params![clip.kind.key(), clip.body, search_text, fingerprint.as_bytes(), clock, id],
             )?;
             crate::sync::log_change(connection, &uid, None)?;
-            crate::sync::keep_local_private(connection, &uid)
+            crate::sync::keep_local(connection, &uid)
         })
     }
 
@@ -1049,6 +1132,7 @@ impl Store {
                 .optional()?;
             if let Some(uid) = uid {
                 crate::sync::log_change(connection, &uid, None)?;
+                crate::sync::keep_local(connection, &uid)?;
             }
             Ok(())
         })
@@ -1244,6 +1328,7 @@ fn read_clip(row: &rusqlite::Row<'_>) -> rusqlite::Result<Clip> {
     Ok(Clip {
         private: false,
         keep: None,
+        source: Source::Here,
         kind: kind_at(row, 0)?,
         body: row.get(1)?,
         search_text: row.get(2)?,
@@ -1518,6 +1603,142 @@ mod tests {
         Ok(())
     }
 
+    /// A clip a remote desktop session brought here is kept, searchable, and never queued for
+    /// other devices, whatever is done with it here.
+    #[test]
+    fn remote_desktop_clips_stay_on_this_device() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("history.sqlite3");
+        let store = Store::open(&path)?;
+        let count = |sql: &str| -> i64 { store.connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+        let brought = |text: &str| Clip { source: Source::RemoteDesktop, ..Clip::text(text.into()) };
+        assert!(store.capture(&brought("from the office"))?);
+        assert!(!store.capture(&brought("from the office"))?, "already there");
+        let row = &store.search("office", None)?[0];
+        assert_eq!(store.get(row.id)?.unwrap().source, Source::RemoteDesktop);
+        store.toggle_pin(row.id)?;
+        assert_eq!(count("SELECT count(*) FROM changes"), 0, "pinned");
+        store.edit(row.id, "from the office, edited".into())?;
+        assert_eq!(count("SELECT count(*) FROM changes"), 0, "edited");
+        drop(Store::open(&path)?);
+        store.remove(row.id)?;
+        assert_eq!(count("SELECT count(*) FROM changes"), 0, "deleted");
+        assert_eq!(count("SELECT count(*) FROM tombstones WHERE local=0"), 0);
+        assert_eq!(count("SELECT count(*) FROM local_clips"), 0);
+
+        // Automatic cleanup that also deletes elsewhere has nothing to say about it either.
+        store.capture(&brought("cleaned up"))?;
+        store.set_preference(crate::storage::CLEANUP_EVERYWHERE, true)?;
+        assert_eq!(crate::storage::clear_unpinned(&store)?, 1);
+        assert_eq!(count("SELECT count(*) FROM changes"), 0, "cleaned up");
+        assert_eq!(count("SELECT count(*) FROM tombstones WHERE local=0"), 0);
+        Ok(())
+    }
+
+    /// An existing clip and its sync state are left alone, and a deletion that peers still
+    /// have to hear about survives a remote desktop copy of the same content.
+    #[test]
+    fn remote_desktop_copies_leave_existing_clips_alone() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("history.sqlite3"))?;
+        let state = || -> Vec<(Vec<u8>, i64, i64)> {
+            store
+                .connection
+                .prepare("SELECT h.uid,h.hlc,c.seq FROM history h JOIN changes c ON c.uid=h.uid ORDER BY h.id")
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        for text in ["first", "second"] {
+            store.capture(&Clip::text(text.into()))?;
+        }
+        let before = state();
+        for source in [Source::RemoteDesktop, Source::Handoff] {
+            assert!(!store.capture(&Clip { source, ..Clip::text("first".into()) })?);
+        }
+        assert_eq!(state(), before);
+        assert_eq!(store.search("", None)?[0].text, "second", "not moved to the top");
+
+        // Private text stays private, and keeps its time.
+        store.capture(&Clip::private_text("hunter2".into(), Some(600)))?;
+        let expiry = store.next_expiry().unwrap();
+        assert!(!store.capture(&Clip { source: Source::RemoteDesktop, ..Clip::text("hunter2".into()) })?);
+        let echo = Clip { source: Source::Handoff, ..Clip::private_text("hunter2".into(), None) };
+        assert!(!store.capture(&echo)?);
+        assert!(store.search("", None)?.iter().any(|row| row.private));
+        assert!(store.search("hunter2", None)?.is_empty());
+        assert!(store.next_expiry().unwrap() > expiry - 5);
+
+        let first = store.search("first", None)?[0].id;
+        store.remove(first)?;
+        let deletions = || -> i64 {
+            store
+                .connection
+                .query_row(
+                    "SELECT count(*) FROM tombstones t JOIN changes c ON c.uid=t.uid WHERE t.local=0",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(deletions(), 1);
+        assert!(store.capture(&Clip { source: Source::RemoteDesktop, ..Clip::text("first".into()) })?);
+        assert_eq!(deletions(), 1);
+        Ok(())
+    }
+
+    /// Copying the same content here makes a remote desktop clip an ordinary one, even as
+    /// the newest clip or an image; Universal Clipboard content is recorded and synced.
+    #[test]
+    fn a_normal_copy_makes_a_remote_desktop_clip_ordinary() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("history.sqlite3"))?;
+        let queued = || -> i64 {
+            store.connection.query_row("SELECT count(*) FROM changes", [], |row| row.get(0)).unwrap()
+        };
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([9, 8, 7, 255])).write_to(&mut png, image::ImageFormat::Png)?;
+        for (index, clip) in [Clip::text("both".into()), Clip::image(png.into_inner(), String::new())].into_iter().enumerate() {
+            assert!(store.capture(&Clip { source: Source::RemoteDesktop, ..clip.clone() })?);
+            assert_eq!(queued(), index as i64);
+            assert!(store.capture(&clip)?);
+            assert_eq!(queued(), index as i64 + 1);
+            let uid: Vec<u8> = store.connection.query_row(
+                "SELECT uid FROM history ORDER BY id DESC LIMIT 1", [], |row| row.get(0))?;
+            assert_eq!(uid, clip_uid(clip.kind, &clip.fingerprint()), "the id other devices use");
+            assert_eq!(store.get(store.search("", None)?[0].id)?.unwrap().source, Source::Here);
+        }
+        assert!(store.capture(&Clip { source: Source::Handoff, ..Clip::text("from the phone".into()) })?);
+        assert_eq!(queued(), 3);
+
+        // Copied again by an app that marks it private: private, and not synced.
+        store.capture(&Clip { source: Source::RemoteDesktop, ..Clip::text("s3cret".into()) })?;
+        assert!(store.capture(&Clip::private_text("s3cret".into(), None))?);
+        assert_eq!(queued(), 3);
+        assert!(store.search("s3cret", None)?.is_empty());
+        Ok(())
+    }
+
+    /// A history from before `local_clips` existed opens with everything in place.
+    #[test]
+    fn older_histories_gain_the_local_clip_table() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("history.sqlite3");
+        {
+            let store = Store::open(&path)?;
+            store.capture(&Clip::text("kept".into()))?;
+            store.connection.execute_batch("DROP TRIGGER local_gone; DROP TABLE local_clips;")?;
+        }
+        let store = Store::open(&path)?;
+        assert_eq!(store.search("", None)?.len(), 1);
+        assert!(store.capture(&Clip { source: Source::RemoteDesktop, ..Clip::text("new".into()) })?);
+        let queued: i64 = store.connection.query_row("SELECT count(*) FROM changes", [], |row| row.get(0))?;
+        assert_eq!(queued, 1);
+        Ok(())
+    }
+
     /// Private text stays out of the search index when edited, when text already in the
     /// history is copied again as private, and after upgrading from 0.9.0.
     #[test]
@@ -1695,6 +1916,7 @@ mod tests {
         let image = |byte| Clip {
             private: false,
             keep: None,
+            source: Source::Here,
             kind: Kind::Image,
             body: String::new(),
             search_text: "PNG image".into(),
@@ -1761,6 +1983,7 @@ mod tests {
                 .insert(&Clip {
                     private: false,
                     keep: None,
+                    source: Source::Here,
                     kind: Kind::Html,
                     body: body.into(),
                     search_text: plain.into(),
@@ -1856,6 +2079,7 @@ mod tests {
         store.insert(&Clip {
             private: false,
             keep: None,
+            source: Source::Here,
             kind: Kind::File,
             body: "report.pdf".into(),
             search_text: "report.pdf\nPDF document".into(),

@@ -236,7 +236,7 @@ component PillButton inherits Rectangle {
         font-size: 13.5px;
         font-weight: 600;
         color: !root.enabled ? Palette.muted
-            : root.danger ? #ffffff
+            : root.danger ? (Palette.dark ? Palette.g-red-bg : #ffffff)
             : root.primary ? Palette.on-primary
             : Palette.on-selected;
         horizontal-alignment: center; vertical-alignment: center;
@@ -564,6 +564,43 @@ component EmptyCard inherits Rectangle {
     }
 }
 
+// The question before something that is hard to undo, centred over the caller's scrim. The
+// caller handles the keys.
+component QuestionCard inherits Rectangle {
+    in property <string> icon: "delete";
+    in property <string> title;
+    in property <string> message;
+    in property <string> action;
+    callback cancel;
+    callback accept;
+    height: max(212px, layout.preferred-height);
+    border-radius: 28px; border-width: 1px; border-color: Palette.outline-subtle;
+    background: Palette.surface;
+    drop-shadow-color: #00000033; drop-shadow-blur: 24px; drop-shadow-offset-y: 8px;
+    TouchArea {}
+    layout := VerticalLayout {
+        padding: 24px; spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px; cross-axis-alignment: center;
+            Rectangle {
+                width: 40px; height: 40px; border-radius: 20px; background: Palette.g-red-bg;
+                Icon { name: root.icon; tint: Palette.g-red; width: 20px; height: 20px; x: 10px; y: 10px; }
+            }
+            Text {
+                text: root.title;
+                color: Palette.text; font-size: 19px; font-weight: 700; wrap: word-wrap; horizontal-stretch: 1;
+            }
+        }
+        Text { text: root.message; color: Palette.muted; font-size: 13px; wrap: word-wrap; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            PillButton { label: "Cancel"; height: 40px; min-width: 106px; clicked => { root.cancel(); } }
+            PillButton { label: root.action; danger: true; height: 40px; min-width: 106px; clicked => { root.accept(); } }
+        }
+    }
+}
+
 export component FeatherClip inherits Window {
     title: "FeatherClip";
     icon: @image-url("icons/featherclip.png");
@@ -599,14 +636,17 @@ export component FeatherClip inherits Window {
     in property <[StatsRow]> storage-stats;
     in-out property <bool> pinned-stats;
     in property <string> storage-path;
-    property <bool> confirm-clear;
+    in-out property <bool> confirm-clear;
     in-out property <bool> shortcut-dialog;
     in property <string> shortcut-candidate;
     in property <string> shortcut-error;
     in property <bool> shortcut-saving;
     callback shortcut-key(string, bool, bool, bool, bool);
     callback save-shortcut;
-    changed screen => { root.confirm-clear = false; root.shortcut-dialog = false; }
+    // The paired device to forget, once confirmed (empty id: no question).
+    in-out property <string> forget-id;
+    in-out property <string> forget-name;
+    changed screen => { root.confirm-clear = false; root.shortcut-dialog = false; root.forget-id = ""; }
     Timer {
         interval: 1s; running: root.code-seconds > 0;
         triggered => { root.code-seconds -= 1; }
@@ -689,7 +729,7 @@ export component FeatherClip inherits Window {
                                 for peer in root.paired-devices : HorizontalLayout {
                                     spacing: 8px; cross-axis-alignment: center;
                                     DeviceCard { device-name: peer.name; platform-name: peer.status; icon: peer.icon; presence: peer.online ? 1 : 2; is-local: false; interactive: false; }
-                                    IconButton { icon: "delete"; label: "Forget " + peer.name; tint: Palette.g-red; tonal: true; clicked => { root.forget-device(peer.id); } }
+                                    IconButton { icon: "delete"; label: "Forget " + peer.name; tint: Palette.g-red; tonal: true; clicked => { root.forget-name = peer.name; root.forget-id = peer.id; } }
                                 }
                                 if root.paired-devices.length == 0 : EmptyCard {
                                     title: "No paired devices yet";
@@ -1078,7 +1118,7 @@ export component FeatherClip inherits Window {
             width: parent.width; height: parent.height;
             init => { self.focus(); }
             key-pressed(event) => {
-                if event.text == Key.Escape && !root.shortcut-saving {
+                if event.text == Key.Escape && !event.repeat && !root.shortcut-saving {
                     root.shortcut-dialog = false;
                     return accept;
                 }
@@ -1144,8 +1184,20 @@ export component FeatherClip inherits Window {
         TouchArea {}
         dialog-focus := FocusScope {
             width: parent.width; height: parent.height;
+            // A held Return tries a code once.
+            property <bool> return-down;
+            capture-key-pressed(event) => {
+                if event.text != Key.Return { return reject; }
+                if event.repeat || self.return-down { return accept; }
+                self.return-down = true;
+                return reject;
+            }
+            capture-key-released(event) => {
+                if event.text == Key.Return { self.return-down = false; }
+                return reject;
+            }
             key-pressed(event) => {
-                if event.text == Key.Escape {
+                if event.text == Key.Escape && !event.repeat {
                     root.command("cancel-join");
                     root.go(Screen.devices);
                     return accept;
@@ -1241,6 +1293,34 @@ export component FeatherClip inherits Window {
         }
     }
 
+    // Forgetting a paired device: asked first, because pairing again needs both devices.
+    if root.forget-id != "" : Rectangle {
+        width: parent.width; height: parent.height;
+        background: #0000007a;
+        TouchArea { clicked => { root.forget-id = ""; } }
+        FocusScope {
+            width: parent.width; height: parent.height;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                // Cancel is the default: Return never forgets a device.
+                if event.text == Key.Escape || event.text == Key.Return {
+                    if !event.repeat { root.forget-id = ""; }
+                    return accept;
+                }
+                return reject;
+            }
+            QuestionCard {
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                width: min(400px, parent.width - 32px);
+                title: "Forget " + root.forget-name + "?";
+                message: "The two devices stop syncing, and have to be paired again to reconnect. Clips already in your history stay.";
+                action: "Forget";
+                cancel => { root.forget-id = ""; }
+                accept => { root.forget-device(root.forget-id); root.forget-id = ""; }
+            }
+        }
+    }
+
     // A device typed this device's code: the person decides.
     if root.allow-name != "" : Rectangle {
         width: parent.width; height: parent.height;
@@ -1248,12 +1328,17 @@ export component FeatherClip inherits Window {
         TouchArea {}
         FocusScope {
             width: parent.width; height: parent.height;
+            property <bool> answered; // until the key is let go: a held one answers once
             init => { self.focus(); }
             key-pressed(event) => {
-                if event.text == Key.Escape { root.command("deny"); return accept; }
-                if event.text == Key.Return { root.command("allow"); return accept; }
-                return reject;
+                if event.text != Key.Escape && event.text != Key.Return { return reject; }
+                if !event.repeat && !self.answered {
+                    self.answered = true;
+                    root.command(event.text == Key.Return ? "allow" : "deny");
+                }
+                return accept;
             }
+            key-released(event) => { self.answered = false; return reject; }
             Rectangle {
                 x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                 width: min(400px, parent.width - 32px); height: 212px;
@@ -1328,6 +1413,8 @@ component HistoryTile inherits Rectangle {
     in property <HistoryRow> item;
     in property <bool> active;
     in property <bool> link-previews;
+    // 1–9 while Ctrl (⌘ on macOS) is held: the key that pastes this clip. 0: none.
+    in property <int> number;
     callback select(bool, bool);
     callback paste;
     callback drag(length, length);
@@ -1378,11 +1465,16 @@ component HistoryTile inherits Rectangle {
             y: 9px;
             width: 34px; height: 34px;
             border-radius: 17px;
-            background: Palette.surface.with-alpha(Palette.dark ? 0.36 : 0.78);
-            Icon {
+            background: root.number > 0 ? Palette.primary : Palette.surface.with-alpha(Palette.dark ? 0.36 : 0.78);
+            if root.number == 0 : Icon {
                 width: 19px; height: 19px;
                 x: 7.5px; y: 7.5px;
                 name: root.item.kind; tint: root.badge-color;
+            }
+            if root.number > 0 : Text {
+                text: root.number; color: Palette.on-primary;
+                font-size: 15.5px; font-weight: 700;
+                horizontal-alignment: center; vertical-alignment: center;
             }
         }
         if root.item.pinned : Rectangle {
@@ -1625,6 +1717,8 @@ export component HistoryWindow inherits Window {
     default-font-family: root.font-family;
     in property <[bool]> marks;
     in property <int> marked-count;
+    in property <int> marked-pinned-count;
+    in property <bool> marked-file; // exactly one clip is marked, and it is a file
     in property <int> pinned-count;
     property <length> card-size: max(172px, root.height - 92px);
     property <length> card-step: card-size + 14px;
@@ -1646,6 +1740,63 @@ export component HistoryWindow inherits Window {
     in property <int> scroll-sensitivity: 115;
     in-out property <bool> menu-open;
     in-out property <bool> entry-menu-open;
+    // The question before a pinned clip is deleted or cut.
+    in-out property <bool> confirm-open;
+    // Ctrl (⌘ on macOS) is held: the clips entirely on screen (nine at most) show the number that
+    // pastes them.
+    in-out property <bool> number-keys;
+    // The number key being held and its clip, pasted once the key is let go: until then this
+    // window keeps the keyboard, so the key's repeats never reach the app behind.
+    in-out property <int> held-number;
+    property <int> held-clip;
+    callback hold-number(int);
+    callback release-number();
+    callback forget-number();
+    // The clip number 1 stands for: the first one entirely on screen right now, also while the
+    // strip glides. The badges and the keys both count from here.
+    function numbered-from(offset: length) -> int {
+        let index = ceil((offset - 0.5px) / root.card-step);
+        return index < root.pinned-count ? index
+            : max(root.pinned-count, ceil((offset - root.divider-gap - 0.5px) / root.card-step));
+    }
+    property <int> first-whole: clamp(root.numbered-from(-cards.content-x - 18px), 0, max(0, root.items.length - 1));
+    // The last clip that ends before `edge`; -1 when none does.
+    function numbered-to(edge: length) -> int {
+        let index = floor((edge - root.card-size + 0.5px) / root.card-step);
+        return index < root.pinned-count ? index
+            : max(root.pinned-count - 1, floor((edge - root.card-size - root.divider-gap + 0.5px) / root.card-step));
+    }
+    property <int> last-whole: min(root.numbered-to(cards.width - 18px - cards.content-x), root.items.length - 1);
+    // How much of a clip is on screen.
+    pure function shown-width(index: int) -> length {
+        let left = root.card-left(index) + cards.content-x;
+        return min(left + root.card-size, cards.width) - max(left, 0px);
+    }
+    // In a window too narrow for a whole clip, 1 is the clip that shows most.
+    property <int> first-numbered: root.last-whole < root.first-whole && root.first-whole > 0
+        && root.shown-width(root.first-whole - 1) >= root.shown-width(root.first-whole) ? root.first-whole - 1 : root.first-whole;
+    // Only clips entirely on screen have a number: the other numbers do nothing.
+    property <int> numbered-count: root.items.length == 0 ? 0 : clamp(root.last-whole - root.first-whole + 1, 1, 9);
+    // Numbers do nothing behind a menu or a question, or during a drag.
+    property <bool> numbers-paste: !root.menu-open && !root.entry-menu-open && !root.confirm-open && !root.dragging;
+    // The window finished closing (macOS).
+    callback closed;
+    hold-number(number) => {
+        // Without a clip for it the number is still held, so its repeats aren't typed.
+        if number != root.held-number {
+            let index = root.first-numbered + number - 1;
+            root.held-clip = number <= root.numbered-count && root.numbers-paste ? root.items[index].id : -1;
+            root.held-number = number;
+        }
+    }
+    release-number => {
+        if root.held-number > 0 {
+            root.held-number = 0;
+            if root.held-clip != -1 { root.paste(root.held-clip); }
+        }
+    }
+    // The window closes or loses the keyboard.
+    forget-number => { root.number-keys = false; root.held-number = 0; root.spent-key = ""; }
     out property <int> first-visible: max(0, floor((-cards.content-x - 18px - root.divider-gap) / root.card-step));
     out property <int> visible-count: ceil(root.width / root.card-step) + 2;
     callback search(string);
@@ -1683,7 +1834,19 @@ export component HistoryWindow inherits Window {
     changed visible-count => { root.refresh-previews(); }
     changed items => {
         root.selected-index = max(0, min(root.selected-index, root.items.length - 1));
-        cards.content-x = clamp(cards.content-x, cards.width - cards.content-width, 0px);
+        let target = clamp(root.strip-target, cards.width - cards.content-width, 0px);
+        if target != root.strip-target {
+            root.place-strip(target, 0ms);
+        }
+    }
+
+    // Where the strip is heading: `cards.content-x` lags behind it while a wheel notch glides.
+    property <length> strip-target;
+    property <duration> strip-glide;
+    function place-strip(target: length, glide: duration) {
+        root.strip-glide = glide;
+        root.strip-target = target;
+        cards.content-x = target;
     }
 
     property <int> active-filter;
@@ -1691,10 +1854,54 @@ export component HistoryWindow inherits Window {
     property <int> entry-id;
     property <bool> entry-pinned;
     property <bool> entry-image;
+    property <bool> entry-file;
     property <bool> entry-marked;
     property <length> menu-x;
     property <length> menu-y;
     property <int> character-panel;
+
+    // What the open question is about.
+    property <int> confirm-id;
+    property <bool> confirm-selection;
+    property <bool> confirm-cut;
+    out property <bool> confirm-file;
+
+    // Deletes a clip (or the marked clips), asking first when a pinned one is among them.
+    function request-remove(id: int, pinned: bool, file: bool, selection: bool) {
+        if selection ? root.marked-pinned-count > 0 : pinned {
+            root.confirm-id = id;
+            root.confirm-selection = selection;
+            root.confirm-cut = false;
+            root.confirm-file = selection ? root.marked-file : file;
+            root.held-clip = -1; // a number still held no longer pastes
+            root.confirm-open = true;
+        } else {
+            root.remove-item(id, selection);
+        }
+    }
+
+    // Cutting takes the clip out of the history too, so a pinned one asks the same way.
+    function request-cut(id: int, pinned: bool) {
+        if pinned {
+            root.confirm-id = id;
+            root.confirm-selection = false;
+            root.confirm-cut = true;
+            root.confirm-file = false;
+            root.held-clip = -1; // a number still held no longer pastes
+            root.confirm-open = true;
+        } else {
+            root.cut(id);
+        }
+    }
+
+    function confirm-accept() {
+        root.confirm-open = false;
+        if root.confirm-cut {
+            root.cut(root.confirm-id);
+        } else {
+            root.remove-item(root.confirm-id, root.confirm-selection);
+        }
+    }
 
     // Top bar: brand mark in the left corner, settings in the right corner, and the
     // search (with its type filter), the panel switcher and Add centred between them.
@@ -1745,7 +1952,7 @@ export component HistoryWindow inherits Window {
     }
 
     engage-search => {
-        if root.character-panel != 0 { return; }
+        if root.character-panel != 0 || root.confirm-open { return; }
         root.in-search = true;
     }
 
@@ -1755,7 +1962,41 @@ export component HistoryWindow inherits Window {
         search-field.set-selection-offsets(end, end);
     }
 
+    // The last key pressed at a question: it does nothing more until it is let go
+    // (remote desktops send its repeats as new presses).
+    property <string> spent-key;
+    function handle-release(event: KeyEvent) -> EventResult {
+        if root.spent-key != "" && event.text == root.spent-key {
+            root.spent-key = "";
+            return accept;
+        }
+        if root.held-number > 0 && event.text.is-float() && event.text.to-float() == root.held-number {
+            root.release-number();
+            return accept;
+        }
+        return reject;
+    }
+
     function handle-navigation(event: KeyEvent) -> EventResult {
+        // Held down, Return and Escape act once.
+        if event.text == root.spent-key || ((event.text == Key.Return || event.text == Key.Escape) && event.repeat) {
+            return accept;
+        }
+        root.spent-key = "";
+        if root.confirm-open {
+            // The question takes every key. A held Delete or Return must not answer it.
+            if event.text == Key.Escape {
+                root.confirm-open = false;
+            } else if event.text == Key.Return {
+                root.confirm-accept();
+            }
+            root.spent-key = event.text;
+            return accept;
+        }
+        if root.held-number > 0 && event.text == Key.Escape {
+            root.held-clip = -1; // changed their mind: letting go pastes nothing
+            return accept;
+        }
         if event.text == Key.Escape {
             if root.dragging {
                 root.cancel-drag();
@@ -1772,7 +2013,7 @@ export component HistoryWindow inherits Window {
             } else if search-field.text != "" || root.in-search {
                 if search-field.text != "" {
                     search-field.text = "";
-                    cards.content-x = 0px;
+                    root.place-strip(0px, 0ms);
                     root.selected-index = 0;
                     root.search("");
                 }
@@ -1789,6 +2030,12 @@ export component HistoryWindow inherits Window {
                 return accept;
             }
             return reject;
+        }
+        if root.held-number > 0 && event.repeat { return accept; }
+        if (root.number-keys || event.modifiers.control) && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta
+            && event.text.is-float() && event.text.to-float() >= 1 && event.text.to-float() <= 9 {
+            if !event.repeat { root.hold-number(event.text.to-float()); }
+            return accept;
         }
         if event.text == Key.Return {
             if root.items.length > 0 && !root.menu-open && !root.entry-menu-open {
@@ -1808,7 +2055,9 @@ export component HistoryWindow inherits Window {
             }
             if !event.repeat {
                 if root.marks.length == 0 || root.marked-count > 0 {
-                    root.remove-item(root.items[root.selected-index].id, root.marks.length > 0);
+                    let item = root.items[root.selected-index];
+                    root.request-remove(item.id, item.pinned, item.kind == "file", root.marks.length > 0);
+                    if root.confirm-open { root.spent-key = event.text; }
                 }
             } else if root.marks.length == 0 {
                 // Held down: keep deleting clip after clip, stepping over pinned ones.
@@ -1887,28 +2136,75 @@ export component HistoryWindow inherits Window {
         }
         root.selected-index = clamp(index, 0, root.items.length - 1);
         let left = root.card-left(root.selected-index);
-        if left + cards.content-x < 18px {
-            cards.content-x = 18px - left;
-        } else if left + root.card-size + cards.content-x > cards.width - 18px {
-            cards.content-x = max(cards.width - cards.content-width, cards.width - root.card-size - 18px - left);
+        if left + root.strip-target < 18px {
+            root.place-strip(18px - left, 0ms);
+        } else if left + root.card-size + root.strip-target > cards.width - 18px {
+            root.place-strip(max(cards.width - cards.content-width, cards.width - root.card-size - 18px - left), 0ms);
         }
     }
 
     out property <bool> showing-clips: root.character-panel == 0;
     out property <length> cards-top: cards.y;
     out property <length> cards-bottom: cards.y + cards.height;
-    callback scroll-history(int);
-    scroll-history(direction) => {
+    // The first and last clip that are entirely on screen once the strip reaches its target.
+    function first-whole-clip() -> int {
+        let index = ceil((-root.strip-target - 0.1px) / root.card-step);
+        return index < root.pinned-count ? index
+            : max(root.pinned-count, ceil((-root.strip-target - root.divider-gap - 0.1px) / root.card-step));
+    }
+    function last-whole-clip() -> int {
+        let room = cards.width - 36px - root.card-size - root.strip-target + 0.1px;
+        let index = floor(room / root.card-step);
+        return index < root.pinned-count ? index
+            : max(root.pinned-count - 1, floor((room - root.divider-gap) / root.card-step));
+    }
+
+    // Part of a clip scrolled so far while every clip is on screen.
+    property <float> scroll-rest;
+    // Wheel and touchpad: moves the strip by a number of clips (fractions too, positive
+    // towards older ones). The selection stays on screen, so Return pastes a visible clip.
+    callback scroll-history(float, bool);
+    scroll-history(clips, glide) => {
         root.in-search = false;
-        if root.marks.length > 0 {
-            root.navigate-cards(root.selected-index + direction, true, false);
-        } else {
-            root.navigate-cards(root.selected-index + direction, false, false);
+        if root.items.length == 0 {
+            return;
+        }
+        let end = cards.width - cards.content-width;
+        if end >= 0px {
+            // Nothing to scroll: move the selection instead.
+            // A wheel notch, which passes two clips of a long strip at 100 %, moves it by one
+            // here, whatever the sensitivity.
+            let steps = glide ? clamp(clips * 50 / root.scroll-sensitivity, -1, 1) : clips;
+            root.scroll-rest = root.scroll-rest * steps < 0 ? steps : root.scroll-rest + steps;
+            // The small margin: parts of a notch may add up to a hair less than one.
+            let whole = root.scroll-rest < 0 ? ceil(root.scroll-rest - 0.001) : floor(root.scroll-rest + 0.001);
+            if whole != 0 {
+                root.scroll-rest -= whole;
+                root.navigate-cards(root.selected-index + whole, root.marks.length > 0, false);
+            }
+            return;
+        }
+        root.place-strip(clamp(root.strip-target - clips * root.card-step, end, 0px), glide ? 120ms : 0ms);
+        let last = root.items.length - 1;
+        // Reaching either end selects its clip.
+        let next = clips < 0 && root.strip-target >= 0px ? 0
+            : clips > 0 && root.strip-target <= end && !root.can-load-more ? last
+            : clamp(root.selected-index, root.first-whole-clip(), root.last-whole-clip());
+        if next != root.selected-index {
+            if root.marks.length == 0 {
+                root.select-card(clamp(next, 0, last), false, false);
+            }
+            root.selected-index = clamp(next, 0, last);
+        }
+        // Fetch the next page a screen early, so a fast scroll doesn't stop at its edge.
+        if root.can-load-more && root.strip-target < end + cards.width {
+            root.load-more();
         }
     }
 
     FocusScope {
         key-pressed(event) => { root.handle-navigation(event) }
+        key-released(event) => { root.handle-release(event) }
 
         // Slide up/down animation kept 100% untouched (driven by root.reveal from desktop.rs)
         Rectangle {
@@ -1989,13 +2285,14 @@ export component HistoryWindow inherits Window {
                     accessible-label: "Search clipboard";
                     text-cursor-width: root.in-search || root.character-panel != 0 ? 1.5px : 0px;
                     key-pressed(event) => { root.handle-navigation(event) }
+                    key-released(event) => { root.handle-release(event) }
                     edited => {
                         if root.character-panel != 0 {
                             root.character-query = self.text;
                             return;
                         }
                         root.engage-search();
-                        cards.content-x = 0px;
+                        root.place-strip(0px, 0ms);
                         root.selected-index = 0;
                         root.search(self.text);
                     }
@@ -2071,6 +2368,7 @@ export component HistoryWindow inherits Window {
                 x: 0; y: 66px; width: parent.width; height: max(0px, root.height - self.y - 12px);
                 clip: true;
                 property <length> content-x;
+                animate content-x { duration: root.strip-glide; easing: ease-out; }
                 property <length> content-width: max(self.width, 36px + root.items.length * root.card-step - 14px + root.divider-gap);
                 if root.has-divider : Rectangle {
                     x: root.card-left(root.pinned-count) - (14px + root.divider-gap) / 2 + cards.content-x;
@@ -2083,6 +2381,8 @@ export component HistoryWindow inherits Window {
                     width: root.card-size; height: cards.height - 8px;
                     item: root.items[self.index];
                     link-previews: root.link-previews;
+                    number: root.number-keys && root.numbers-paste && self.index >= root.first-numbered && self.index < root.first-numbered + root.numbered-count
+                        ? self.index - root.first-numbered + 1 : 0;
                     active: root.marks.length == 0 ? self.index == root.selected-index : root.marks[self.index];
                     select(control, shift) => {
                         root.select-card(self.index, control, shift);
@@ -2107,6 +2407,7 @@ export component HistoryWindow inherits Window {
                         root.entry-id = self.item.id;
                         root.entry-pinned = self.item.pinned;
                         root.entry-image = self.item.kind == "image";
+                        root.entry-file = self.item.kind == "file";
                         root.menu-x = clamp(self.x + dx, 6px, max(6px, root.width - root.entry-menu-width - 6px));
                         root.menu-y = clamp(66px + dy, 6px, max(6px, root.height - root.entry-menu-height - 6px));
                         root.entry-menu-open = true;
@@ -2170,7 +2471,7 @@ export component HistoryWindow inherits Window {
                         choose => {
                             root.active-filter = index;
                             root.menu-open = false;
-                            cards.content-x = 0px;
+                            root.place-strip(0px, 0ms);
                             root.selected-index = 0;
                             root.filter(index);
                             search-field.focus();
@@ -2188,15 +2489,40 @@ export component HistoryWindow inherits Window {
                 VerticalLayout {
                     padding: 6px; spacing: 2px;
                     DockMenuRow { label: "Copy"; icon: "copy"; choose => { root.entry-menu-open = false; root.copy(root.entry-id); } }
-                    DockMenuRow { label: "Cut"; icon: "cut"; choose => { root.entry-menu-open = false; root.cut(root.entry-id); } }
+                    DockMenuRow { label: "Cut"; icon: "cut"; choose => { root.entry-menu-open = false; root.request-cut(root.entry-id, root.entry-pinned); } }
                     DockMenuRow { label: root.entry-image ? "Open image" : "Edit"; icon: root.entry-image ? "image" : "edit"; choose => { root.entry-menu-open = false; root.detail(root.entry-id); } }
                     if root.entry-image : DockMenuRow { label: "Copy text"; icon: "text"; choose => { root.entry-menu-open = false; root.copy-image-text(root.entry-id); } }
                     DockMenuRow { label: root.entry-pinned ? "Unpin" : "Pin"; icon: "pin"; choose => { root.entry-menu-open = false; root.toggle-pin(root.entry-id); } }
                     DockMenuRow {
                         label: root.entry-marked && root.marked-count > 1 ? "Delete selected (" + root.marked-count + ")" : "Delete";
                         icon: "delete"; tint: Palette.g-red;
-                        choose => { root.entry-menu-open = false; root.remove-item(root.entry-id, root.entry-marked); }
+                        choose => { root.entry-menu-open = false; root.request-remove(root.entry-id, root.entry-pinned, root.entry-file, root.entry-marked); }
                     }
+                }
+            }
+
+            if root.confirm-open : Rectangle {
+                width: parent.width; height: parent.height;
+                border-top-left-radius: 28px; border-top-right-radius: 28px;
+                background: #0000007a;
+                TouchArea { clicked => { root.confirm-open = false; } }
+                QuestionCard {
+                    x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                    width: min(400px, parent.width - 32px);
+                    icon: root.confirm-cut ? "cut" : "delete";
+                    title: root.confirm-cut ? "Cut pinned clip?"
+                            : !root.confirm-selection || root.marked-count == 1 ? "Delete pinned clip?"
+                            : root.marked-pinned-count == root.marked-count ? "Delete " + root.marked-count + " pinned clips?"
+                            : "Delete " + root.marked-count + " clips?";
+                    message: root.confirm-cut ? "It goes to the clipboard, but leaves the history here and on any paired devices."
+                        : root.confirm-file ? "Its saved file is deleted too, here and on any paired devices."
+                        : !root.confirm-selection || root.marked-count == 1 ? "It is deleted here and on any paired devices."
+                        : root.marked-pinned-count == root.marked-count ? "They are deleted here and on any paired devices."
+                        : root.marked-pinned-count + (root.marked-pinned-count == 1 ? " of them is pinned." : " of them are pinned.")
+                            + " All are deleted here and on any paired devices.";
+                    action: root.confirm-cut ? "Cut" : "Delete";
+                    cancel => { root.confirm-open = false; }
+                    accept => { root.confirm-accept(); }
                 }
             }
         }

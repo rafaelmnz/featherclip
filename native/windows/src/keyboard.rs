@@ -338,6 +338,11 @@ fn send_keys(keys: &[(u16, bool)]) {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
 }
 
+/// Whether a modifier is held that would turn Ctrl+V into another shortcut.
+pub fn other_modifier_held() -> bool {
+    modifiers() & !CTRL != 0
+}
+
 /// Presses Ctrl+V in the app in front (Ctrl is added only when it is not already held).
 pub fn post_control_v() {
     let control = pressed(VK_CONTROL);

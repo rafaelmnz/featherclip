@@ -445,8 +445,10 @@ export default class FeatherClipIntegration extends Extension {
         this._pending = invocation;
         let needsClick = Boolean(point);
 
-        // Wait for focus to settle before moving the caret or sending paste.
-        const deadline = GLib.get_monotonic_time() + 500_000;
+        // Wait for focus to settle before moving the caret or sending paste, and for held keys
+        // (Ctrl, after pasting with a number) to be let go. FeatherClip waits 700 ms for the
+        // answer (desktop.rs): stay below that, or it reports a failure and this still pastes.
+        const deadline = GLib.get_monotonic_time() + 650_000;
         this._timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 15, () => {
             if (this._token !== token || Main.sessionMode.isLocked || Main.overview.visible ||
                 GLib.get_monotonic_time() >= deadline) {

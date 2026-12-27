@@ -71,6 +71,50 @@ Every platform's build steps and the exact tool versions: `BUILDING.md`. Release
 
 ## 4. Changes
 
+### 0.9.4: pinned clips, scrolling, number keys, paste timing, remote copies, Mac memory, libraries
+
+Not released yet. The sync protocol and wire format are unchanged. The database gains one table (`local_clips`), created on opening. The tables describe the checks of each part before they were combined.
+
+#### Asking before a pinned clip is deleted or cut
+
+| Change | Where | Verified |
+|---|---|---|
+| Deleting (menu, Delete or Backspace) or cutting a pinned clip, or deleting marked clips with a pinned one among them, opens a question first. Return confirms; Escape or a click outside cancels; a held key never answers it, and the key that answered does nothing more until it is let go, also where repeats arrive as new presses (remote desktops); it closes with the history window, and scrolling does nothing while it is open. Unpinned clips are deleted right away | `desktop/ui/featherclip.slint` (`request-remove`, `request-cut`, `confirm-open`), `desktop/src/app.rs` (`marked-pinned-count`), `desktop/src/dock.rs`, each platform's `HistoryDock` | `holding_delete_asks_for_a_pinned_clip_and_steps_over_the_others`, `deleting_marked_clips_asks_when_one_is_pinned`, `the_menu_asks_and_nothing_scrolls_behind_the_question` |
+| Android asks in an alert dialog | `ui/AppState.kt`, `ui/Main.kt`, `ui/Screens.kt` | Android build |
+
+#### Free scrolling in the history window
+
+| Change | Where | Verified |
+|---|---|---|
+| Wheel and touchpad motion becomes a distance along the strip instead of one step per event, so nothing is dropped between steps. A touchpad gesture keeps its axis; fast wheel notches pass up to twice as many clips. The selection moves only to stay on screen, and the next page loads a screen early | `desktop/src/dock.rs` (`HistoryScroll::advance`), `featherclip.slint` (`scroll-history`, `place-strip`) | `dock::tests`, `scrolling_moves_the_strip_and_keeps_the_selection_on_screen` |
+| Linux: wheels that count in finer steps than eighths of a notch (1/15, for example) are told from touchpads by amounts a touchpad can't report under XWayland. A wheel that only makes steps a touchpad makes too (tenths, twentieths of a notch) still scrolls like a touchpad | `dock.rs` (`fine_wheel`) | `fine_wheel_steps_add_up_and_touchpads_stay_touchpads`; not tried with such a mouse |
+| With every clip on screen, one wheel notch moves the selection by one clip at any sensitivity | `featherclip.slint` (`scroll-history`) | `scrolling_moves_the_strip_and_keeps_the_selection_on_screen` |
+
+#### Paste timing, remote copies, number keys, forget question, Mac memory
+
+| Change | Where | Verified |
+|---|---|---|
+| macOS and Windows paste only once the previous app is in front and no key that changes the shortcut is held (checked every 10 ms, pressed after a 40 ms settle). After 1 s nothing is pressed; the status, and a few words next to the menu bar icon or a silent Windows notification, say to paste by hand. Before: a fixed 120 ms, then the keys went to whatever was in front. A newer paste, or opening the history, cancels an older wait | `desktop/src/paste_wait.rs`, `macos/src/main.rs`, `windows/src/main.rs`, `win.rs` (`in_front`) | unit tests of the decision (`paste_wait::tests`); three real pastes on macOS. The owner tried 0.9.4 on Windows and reported that everything looks fine |
+| Linux waits up to 1 s instead of 300 ms (X11) and 650 ms instead of 500 ms (GNOME extension; its caller's D-Bus timeout is 700 ms) for the same conditions, because Ctrl can still be held after Ctrl + number | `linux/src/paste_input.rs`, `gnome-extension/extension.js` (version 13) | Linux tests |
+| RustDesk copies (format `dyn.com.rustdesk.owner`) are kept in the history but never enter `changes`; deleting one writes only a local tombstone. Existing clips are left alone; a normal copy or a peer's copy makes it ordinary | `core/src/history.rs` (`Source`, `write`), `sync.rs` (`adopt`, `outgoing`, `delete_clip`), clipboard readers of the three desktops | `remote_desktop_clips_stay_on_this_device`, `remote_desktop_copies_leave_existing_clips_alone`, `a_normal_copy_makes_a_remote_desktop_clip_ordinary`, `older_histories_gain_the_local_clip_table`, sync: `remote_desktop_clips_never_reach_other_devices`, `a_peers_copy_turns_a_remote_desktop_clip_into_an_ordinary_one` |
+| Universal Clipboard echoes of a clip that is already there change nothing | `macos/src/pasteboard.rs`, `history.rs` | core tests, pasteboard unit test |
+| Ctrl/⌘ + 1–9 pastes that clip, counted from the first one entirely on screen (`first-numbered`) and only as far as clips are entirely on screen (`numbered-count`), both used by the badges and the keys; a number without a badge does nothing. Badges while the key is held. Nothing is pasted behind the pinned clip question. The clip is chosen when the number goes down and pasted when it is let go: the history keeps the keyboard until then, so the key's repeats don't reach the app behind (they can if the person clicks another app with the key still down; nothing is pasted then). Escape while holding cancels. A closing history takes no more keys | `desktop/src/dock.rs` (`HistoryInput`), `featherclip.slint` | `the_modifier_with_a_number_pastes_that_clip`, `a_held_number_pastes_once_when_let_go`, `numbers_count_from_the_first_clip_on_screen`, `only_clips_entirely_on_screen_have_a_number`, `numbers_do_nothing_behind_a_question`; held for 1.5 s with sent key events on macOS: one paste, no number key in the target window. Linux: the same with sent key events in a container (X11) and a headless GNOME session (Wayland), also for a number without a badge. The owner tried 0.9.4 on Windows and reported that everything looks fine |
+| Dark mode: the text of the filled red button (Forget, Delete unpinned) is `g-red-bg` instead of white, which had a contrast of about 1.7:1. Light mode unchanged | `featherclip.slint` (`PillButton`) | renders |
+| macOS memory while hidden: a hidden window's last picture is dropped after 2 s, SQLite's page cache is released when the history closes, and blocks of 256 KB or more are mapped directly, so freed picture buffers go back to macOS at once (its allocator kept 20 to 28 MB of them). `malloc_zone_pressure_relief` was tried and freed nothing. Trade-off: a redraw's buffer costs up to about 0.5 ms more on a very large Retina display | `macos/src/appkit.rs` (`release_when_hidden`), `macos/src/memory.rs`, `desktop/src/app.rs` (`on_closed`) | `memory::tests`; footprint of old and new side by side, 360 clips of which 60 large images, one 1920×1200 display, 2 min idle: after a background start 22.0 → 22.5 MB, after the history 54.5 → 32.5 MB, after the main window 44.3 → 33.1 MB |
+| Forgetting a paired device asks first; Escape, Return and a click outside cancel. It shares its card with the pinned clip question (`QuestionCard`). Android already asked | `featherclip.slint` | `forgetting_a_device_asks_first` |
+
+#### Library update
+
+Every direct Rust crate and Android library moved to the newest version that works with the others. The sync protocol, wire format and interface are unchanged.
+
+| Change | Where | Verified |
+|---|---|---|
+| Rust: rusqlite 0.44 (SQLite 3.55), if-addrs 0.16, windows and windows-core 0.101, windows-sys 0.101, iroh 1.7, zbus 6.9, tokio 1.55, rustls 0.23.49, snow 0.10.3, and every compatible update in `Cargo.lock`. This closes the five advisories `cargo audit` reported against 0.9.3 (snow, curve25519-dalek, three in serde_json); seven "unmaintained" notices on indirect crates remain | `native/Cargo.lock`, `core/Cargo.toml`, `linux/Cargo.toml`, `windows/Cargo.toml` | Clippy and tests on macOS and Linux arm64, Clippy for Windows Arm64 and Linux amd64, release builds; pairing and sync against a 0.9.3 node, both ways, on one Mac, between two containers with their own addresses, and over the internet; a 0.9.3 database opened by the new build and back; the macOS screens rendered by both builds are identical except for the version numbers and the storage size; the Linux app starts and renders every screen under Xvfb (not checked on a GNOME desktop) |
+| Windows strings from the system (`HSTRING`) no longer convert with `to_string`; OCR uses `to_string_lossy`, which decodes them the same way | `windows/src/ocr.rs` | Windows Clippy and release builds (Arm64, x64). Nothing in the Windows update was run on a Windows PC |
+| rustls marks its ring provider deprecated for lacking post-quantum key exchange. It stays (the lint is acknowledged in place): aws-lc-rs would add a second C crypto library to every build | `core/src/http.rs` | Clippy |
+| Held back: fontique 0.12 (must match the version inside Slint 1.19.1) and rustls 0.23 (iroh uses it; 0.24 is only a development release) | `linux/Cargo.toml`, `core/Cargo.toml` | `cargo tree` |
+| Android: Gradle 9.9.4, Android Gradle plugin 9.7.0-alpha01, Kotlin Compose plugin 2.5.20-Beta1, Compose BOM alpha 2026.12.01, core-ktx 1.20.0, lifecycle 2.12.0-rc01, CameraX 1.8.0-alpha01, zxing 3.6.0, tesseract4android 4.9.0. `targetSdk` stays 36 and `compileSdk` 37.2 | `android/build.gradle.kts`, `android/app/build.gradle.kts`, `gradle-wrapper.properties` | Release build with R8 (test signature) on an Android 16 emulator: starts without crashes; share, search, camera preview, OCR of a picture, and pairing and two-way sync over the internet with a 0.9.3 node. QR reading checked with the zxing library on the Mac, not through a phone camera |
+
 ### 0.9.3: fixes from the 0.9.2 audit handoff
 
 The sync protocol and wire format are unchanged. No colour, spacing, layout or animation changed. Items from the handoff that were already handled, or need the owner's decision, are listed after the table.

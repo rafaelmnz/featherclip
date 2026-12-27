@@ -1,5 +1,17 @@
 # FeatherClip changelog
 
+## 0.9.4
+
+- Deleting or cutting a pinned clip asks first, on every platform. On the desktop this also covers the Delete key and deleting several clips when a pinned one is among them.
+- The desktop history window scrolls freely instead of card by card: a mouse wheel or a two-finger swipe (sideways or up and down) passes clips much faster, and a longer swipe goes further. The selected clip stays on screen.
+- Libraries were updated to their latest versions on every platform, which closes several published security issues in the encryption and data-reading libraries. FeatherClip keeps syncing with devices on earlier versions.
+- Paste with a number: hold Ctrl (⌘ on a Mac) in the history window and every clip that is fully visible shows a number, up to 9; press the number to paste that clip. Numbers that no clip shows do nothing. Plain digits still type in the search field.
+- Mac and Windows: pasting waits until the app you came from is really in front again, instead of a fixed moment, so on a busy computer the paste isn't lost and doesn't go to another app. On Windows it waits for that very window or one of its dialogs. If it doesn't come back within a second, the clip stays on the clipboard and a short message by the menu bar or taskbar icon says so.
+- Copies made in a RustDesk remote session stay in this computer's history and are no longer sent to your other devices.
+- Mac: a copy that comes back through Universal Clipboard no longer moves the clip to the top or syncs it again.
+- Mac: FeatherClip gives memory back after the history closes.
+- Desktop: forgetting a paired device asks first.
+
 ## 0.9.3
 
 - Android: a FeatherClip Edge panel on Samsung Galaxy phones shows your recent clips; tap one to copy it. (Samsung tablets and foldables only allow their own panels.)

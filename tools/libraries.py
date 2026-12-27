@@ -47,6 +47,7 @@ PURPOSE = {
     "futures-lite": "Async helpers",
     "tesseract": "Text recognition (OCR)",
     "windows": "Windows APIs (clipboard, keyboard, tray, OCR, file dialogs)",
+    "windows-core": "Windows API support types",
     "windows-sys": "Windows APIs (local time)",
     "objc2": "Bridge to macOS frameworks",
     "objc2-app-kit": "macOS windows, menu bar and pasteboard",

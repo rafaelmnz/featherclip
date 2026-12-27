@@ -19,8 +19,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts", "accessibility", "compat-1-2", "system-tray", "unstable-winit-030", "unstable-fontique-012"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-core = "0.62"
-windows = { version = "0.62", features = [
+windows-core = "0.101"
+windows = { version = "0.101", features = [
     "Foundation",
     "Foundation_Collections",
     "Globalization",

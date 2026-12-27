@@ -221,6 +221,9 @@ fn download(
 
 static TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // rustls marks its ring provider deprecated only for lacking post-quantum key exchange; the
+    // alternative, aws-lc-rs, would add a second C crypto library to every platform's build.
+    #[expect(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     Arc::new(
         rustls::ClientConfig::builder_with_provider(provider)

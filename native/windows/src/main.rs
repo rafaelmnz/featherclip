@@ -63,7 +63,7 @@ mod app {
     use featherclip_core::{history, storage};
     use featherclip_desktop::{
         DragGeometry, Events, FeatherClip, HistoryWindow, LaunchMode, OcrLanguage, Palette, Platform,
-        SHORTCUT_PREFERENCE, SettingRow, Shortcut as _, screens, snapshot,
+        SHORTCUT_PREFERENCE, SettingRow, Shortcut as _, paste_wait, screens, snapshot,
     };
     use history::{Clip, Store};
     use slint::{ComponentHandle, Global as _, winit_030::WinitWindowAccessor};
@@ -75,7 +75,6 @@ mod app {
     };
     use windows::{
         Win32::{
-            Foundation::HWND,
             System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW},
             UI::WindowsAndMessaging::SetForegroundWindow,
         },
@@ -350,13 +349,23 @@ mod app {
                         messages(EventMessage::Status(error.to_string()));
                         return;
                     }
-                    if let Some(target) = dock.upgrade().and_then(|dock| dock.take_previous()) {
-                        // FeatherClip is in front, so Windows lets it give the focus back.
-                        let _ = unsafe { SetForegroundWindow(target) };
-                        let _: HWND = target;
-                    }
-                    // Give the app a moment to come to the front before pressing Ctrl+V.
-                    slint::Timer::single_shot(Duration::from_millis(120), keyboard::post_control_v);
+                    let Some(target) = dock.upgrade().and_then(|dock| dock.take_previous()) else {
+                        // No window to look for: give whichever is next a moment to come to the front.
+                        slint::Timer::single_shot(Duration::from_millis(120), keyboard::post_control_v);
+                        return;
+                    };
+                    // FeatherClip is in front, so Windows lets it give the focus back.
+                    let _ = unsafe { SetForegroundWindow(target) };
+                    paste_wait::when_in_front(
+                        move || win::in_front(target),
+                        keyboard::other_modifier_held,
+                        keyboard::post_control_v,
+                        move || {
+                            let message = "Copied to clipboard. Press Ctrl+V to paste.";
+                            tray::notify(message); // both windows are closed or behind
+                            messages(EventMessage::Status(message.into()));
+                        },
+                    );
                 }),
             );
         }

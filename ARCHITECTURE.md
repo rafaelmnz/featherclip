@@ -106,6 +106,7 @@ The files are created 0600. `secure_delete` is on.
 | `tombstones` | Deleted clips (`uid`, deletion clock, `local`), kept 90 days so deletions reach devices that were offline |
 | `file_jobs` | Pending file transfers per peer, with retry backoff |
 | `private_clips` | Private text: `expires_at` and `local` (0 = syncs, 1 = never left this device, 2 = received from a peer) |
+| `local_clips` | Clips a remote desktop session (RustDesk) brought to this device's clipboard: kept here, never synced, and nothing is sent when they are deleted. They have a random `uid` |
 
 Device identity and pairings (keys, names, addresses, iroh ids) are stored by
 `devices.rs` (`State`) next to the history.
@@ -146,6 +147,19 @@ any protocol change must keep the wire format.
 Private text: kept local unless Settings allows syncing it. A deletion or expiry of
 private text that never left the device writes only a local tombstone.
 
+Copies brought by other software (`history.rs` `Source`, set by each OS layer from the
+clipboard formats):
+- **RustDesk** puts `dyn.com.rustdesk.owner` next to what it copies. A new clip goes into
+  `local_clips` and stays out of `changes` when it is pinned, edited, pasted, dragged or
+  cleaned up. Content that is already in the history is left alone. The same content copied
+  normally (Copy in the clip's menu included), or sent by a peer, makes it an ordinary clip with the shared content-derived `uid`.
+- **Universal Clipboard** (`com.apple.is-remote-clipboard`, macOS) is recorded and synced like
+  any copy, except when the clip is already there: then it is an echo, and nothing changes.
+- On Linux, what the clipboard holds when FeatherClip starts is treated the same way, and the
+  same content losing RustDesk's mark is not a new copy: GNOME offers the content of an app
+  that quit again without its marks. So another app's copy of the very same content counts as
+  one only after another app copied something else in between.
+
 ## 5. The desktop app (`native/desktop`)
 
 `App` (in `app.rs`) owns the Slint windows (`FeatherClip` main window, `HistoryWindow`,
@@ -157,6 +171,13 @@ the previous app (`paste`, `paste_access`), history window creation and toggling
 drag-out, global shortcut, theme watch, launch at login, OCR, file pickers, sounds
 (`play_sound`), device name. To add a platform: implement `Platform`, start it with
 `featherclip_desktop::run`, and keep the UI file untouched.
+
+Pasting on macOS and Windows (`paste_wait.rs`): after the history closes, a timer checks every
+10 ms whether the app (macOS: process, Windows: the window, its owner or a dialog of it) that was in
+front is back, and whether keys that would change the shortcut are still held. 40 ms after both
+are true it presses the paste shortcut. After 1 s it gives up: the clip stays on the clipboard
+and the status says so, as do a few words next to the menu bar icon (macOS) or a silent notification (Windows). With no known previous app it presses after a fixed 120 ms. On Linux the
+X11 path and the GNOME extension make the same checks themselves (up to 1 s and 650 ms).
 
 UI rules that matter when changing `featherclip.slint`:
 - Same look on every desktop. Platform differences go through `in property` values with
@@ -202,6 +223,9 @@ UI rules that matter when changing `featherclip.slint`:
 - **Hold ⌘V** (`keyboard.rs`, `shortcut.rs`): one CGEvent tap (needs Accessibility).
   A short ⌘V pastes normally (sent on key-up). Holding past the set time opens the history.
 - Clipboard via `NSPasteboard` change count polling (`pasteboard.rs`). Paste by posting ⌘V.
+- **Memory while hidden:** two seconds after a window hides, its last picture is dropped
+  (`appkit.rs` `release_when_hidden`), and blocks of 256 KB or more are mapped straight from
+  the system (`memory.rs`), because macOS's allocator keeps freed ones as the app's memory.
 - Activation policy follows the main window (Dock icon only while it's open: `appkit.rs`).
 - Menu bar icon (`status.rs`), Vision OCR (`ocr.rs`), launch at login (`login.rs`), single
   instance over a Unix socket (`commands.rs`).

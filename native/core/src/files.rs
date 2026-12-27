@@ -121,6 +121,7 @@ pub fn add(store: &Store, source: &Path, display_name: Option<&str>) -> Result<b
     let clip = Clip {
         private: false,
         keep: None,
+        source: crate::history::Source::Here,
         kind: Kind::File,
         search_text: search_text(&name, &destination),
         body: name,

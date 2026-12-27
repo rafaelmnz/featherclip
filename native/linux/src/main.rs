@@ -219,6 +219,8 @@ impl Platform for Linux {
         let (origin, cancelled) = self.dock.begin_drag(ui, geometry)?;
         let weak = ui.as_weak();
         let clipboard = self.clipboard.clone();
+        // As when pasting: a remote desktop clip must not count as copied on this device.
+        let record = clip.source == history::Source::Here;
         std::thread::spawn(move || {
             let result = drag::run(clip, origin, &cancelled, |(x, y), outside| {
                 let cancelled = cancelled.clone();
@@ -236,7 +238,7 @@ impl Platform for Linux {
                 ui.invoke_finish_drag();
                 match result {
                     Ok(Some((clip, target))) => {
-                        if let Err(error) = clipboard.insert(clip, Some(target), true) {
+                        if let Err(error) = clipboard.insert(clip, Some(target), record) {
                             ui.set_notice(error.into());
                         }
                     }

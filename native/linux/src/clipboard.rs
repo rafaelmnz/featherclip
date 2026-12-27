@@ -1,11 +1,12 @@
 use featherclip_desktop::images::{decode_image, image_clip};
 use crate::{
-    history::{Clip, Kind, MAX_IMAGE_BYTES, MAX_TEXT_BYTES},
+    history::{Clip, Kind, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, RUSTDESK_FORMAT, Source},
     paste_input::PasteTarget,
     shortcuts::Binding,
 };
 use arboard::{Clipboard, ImageData, SetExtLinux as _};
 use std::{
+    cell::Cell,
     os::unix::ffi::OsStringExt,
     path::PathBuf,
     process::Command,
@@ -169,6 +170,7 @@ impl ClipboardService {
                 return;
             };
             let mut capture = CaptureState::default();
+            let mut first = true;
             let x11 = X11Selection::connect();
             let mut paste_input = crate::paste_input::PasteInput::default();
             let mut schedule = PollSchedule::new(has_observer);
@@ -197,11 +199,16 @@ impl ClipboardService {
                     Action::Capture if images.owns_repeat() => {}
                     Action::FileManagerFocused(focused) => images.focus_changed(focused),
                     Action::Capture => {
+                        // What was there before FeatherClip started is not a new copy: a clip
+                        // the history already has (perhaps from RustDesk) stays as it is.
+                        let unmarked = if first && use_polling { Source::Handoff } else { Source::Here };
+                        first = false;
                         let captured = read_clipboard(
                             &mut clipboard,
                             &mut capture,
                             x11.as_ref(),
                             wayland_session,
+                            unmarked,
                         );
                         let changed = matches!(captured, Ok(Some(_)));
                         if polled {
@@ -226,9 +233,7 @@ impl ClipboardService {
                             .copy(png, name)
                             .or_else(|_| set_clipboard(&mut clipboard, clip, false).map(|_| ()))
                             .map(|()| {
-                                if capture.quiet {
-                                    capture = CaptureState::default();
-                                }
+                                capture.copied_in_app();
                                 "Copied to clipboard".to_owned()
                             })
                             .unwrap_or_else(|error| error.to_string());
@@ -237,9 +242,7 @@ impl ClipboardService {
                     Action::Copy(clip) => {
                         let message = set_clipboard(&mut clipboard, clip, false)
                             .map(|_| {
-                                if capture.quiet {
-                                    capture = CaptureState::default();
-                                }
+                                capture.copied_in_app();
                                 "Copied to clipboard".to_owned()
                             })
                             .unwrap_or_else(|error| error.to_string());
@@ -261,7 +264,7 @@ impl ClipboardService {
                         record,
                     } => {
                         let had_access = paste_input.has_wayland_access();
-                        let written = if record && clip.kind == Kind::Image && clip.image.is_some() {
+                        let written = if clip.kind == Kind::Image && clip.image.is_some() {
                             // Pasted or dropped images also carry their file name (file managers).
                             let name = clip.image_file_name(crate::history::now_seconds());
                             let png = clip.image.clone().unwrap_or_default();
@@ -269,13 +272,17 @@ impl ClipboardService {
                             // Files save it as "Pasted image.png" instead.
                             let file_only = matches!(&target, Some(PasteTarget::Gnome(window)) if window.is_file_manager());
                             images
-                                .offer(png, name, !file_only, false)
-                                .or_else(|_| set_clipboard(&mut clipboard, clip, false).map(|_| ()))
+                                .offer(png, name, !file_only, !record)
+                                .or_else(|_| {
+                                    if record {
+                                        set_clipboard(&mut clipboard, clip, false).map(|_| ())
+                                    } else {
+                                        set_quietly(&mut clipboard, clip, &mut capture)
+                                    }
+                                })
                         } else if record {
                             set_clipboard(&mut clipboard, clip, false).map(|_| {
-                                if capture.quiet {
-                                    capture = CaptureState::default();
-                                }
+                                capture.copied_in_app();
                             })
                         } else {
                             set_quietly(&mut clipboard, clip, &mut capture)
@@ -398,6 +405,18 @@ struct X11Selection {
     targets: Atom,
     result: Atom,
     exclusion_hint: Atom,
+    rustdesk: Atom,
+}
+
+/// What the app that owns the clipboard says about its content.
+#[derive(Clone, Copy, Default)]
+struct Offer {
+    /// `x-kde-passwordManagerHint`, which password managers (KeePassXC, KDE Wallet,
+    /// Bitwarden, …) and FeatherClip's own quiet writes use to ask clipboard managers not
+    /// to keep the content.
+    excluded: bool,
+    /// Copied on the other computer of a RustDesk session.
+    remote_desktop: bool,
 }
 
 impl X11Selection {
@@ -411,18 +430,19 @@ impl X11Selection {
             targets: atom(b"TARGETS")?,
             result: atom(b"FEATHERCLIP_CLIPBOARD_TARGETS")?,
             exclusion_hint: atom(HISTORY_EXCLUSION_HINT.as_bytes())?,
+            rustdesk: atom(RUSTDESK_FORMAT.as_bytes())?,
             connection,
         })
     }
 
     /// `None` when the owner did not answer in time (asked twice, the second time with
     /// more patience).
-    fn offer_is_excluded(&self) -> Option<bool> {
+    fn offer(&self) -> Option<Offer> {
         self.ask_offer(Duration::from_millis(150))
             .or_else(|| self.ask_offer(Duration::from_millis(500)))
     }
 
-    fn ask_offer(&self, wait: Duration) -> Option<bool> {
+    fn ask_offer(&self, wait: Duration) -> Option<Offer> {
         let window = self.connection.generate_id().ok()?;
         self.connection
             .create_window(
@@ -439,13 +459,13 @@ impl X11Selection {
                 &CreateWindowAux::default(),
             )
             .ok()?;
-        let excluded = self.request_offer(window, wait);
+        let offer = self.request_offer(window, wait);
         let _ = self.connection.destroy_window(window);
         let _ = self.connection.flush();
-        excluded
+        offer
     }
 
-    fn request_offer(&self, window: Window, wait: Duration) -> Option<bool> {
+    fn request_offer(&self, window: Window, wait: Duration) -> Option<Offer> {
         self.connection
             .convert_selection(
                 window,
@@ -469,7 +489,11 @@ impl X11Selection {
                         .ok()?
                         .reply()
                         .ok()?;
-                    return Some(reply.value32()?.any(|atom| atom == self.exclusion_hint));
+                    let targets: Vec<Atom> = reply.value32()?.collect();
+                    return Some(Offer {
+                        excluded: targets.contains(&self.exclusion_hint),
+                        remote_desktop: targets.contains(&self.rustdesk),
+                    });
                 }
                 Some(_) => {}
                 None => thread::sleep(Duration::from_millis(2)),
@@ -483,9 +507,30 @@ impl X11Selection {
 struct CaptureState {
     last: Option<blake3::Hash>,
     quiet: bool,
+    /// The last content, when it came through a RustDesk session. Kept while the clipboard is
+    /// empty: when RustDesk quits, GNOME offers its content again, without the mark.
+    brought: Option<blake3::Hash>,
 }
 
 impl CaptureState {
+    /// Where newly observed content comes from, given what its offer says.
+    fn origin(&mut self, content: blake3::Hash, offered: Source) -> Source {
+        if offered == Source::RemoteDesktop {
+            self.brought = Some(content);
+        } else if self.brought != Some(content) {
+            self.brought = None;
+        }
+        if self.brought.is_some() { Source::RemoteDesktop } else { offered }
+    }
+
+    /// The person copied a clip in FeatherClip: record it when it is seen on the clipboard,
+    /// also if it was there already from a quiet write or a RustDesk session.
+    fn copied_in_app(&mut self) {
+        if self.quiet || self.brought.is_some() {
+            *self = Self::default();
+        }
+    }
+
     /// Whether to record this clipboard content: `Some(private)`, or `None` to skip it.
     /// New content offered with the password-manager hint is recorded as private text;
     /// FeatherClip's own quiet writes (which carry the same hint) are skipped.
@@ -513,20 +558,21 @@ impl CaptureState {
     }
 }
 
-/// Whether the current offer carries `x-kde-passwordManagerHint`, which
-/// password managers (KeePassXC, KDE Wallet, Bitwarden, …) and FeatherClip's
-/// own quiet writes use to ask clipboard managers not to keep the content.
-fn offer_has_exclusion_hint(wayland: bool, x11: Option<&X11Selection>) -> Option<bool> {
+/// The marks on the current offer; `None` when its owner doesn't answer.
+fn current_offer(wayland: bool, x11: Option<&X11Selection>) -> Option<Offer> {
     if wayland {
         use wl_clipboard_rs::paste::{ClipboardType, Seat, get_mime_types};
         if let Ok(types) = get_mime_types(ClipboardType::Regular, Seat::Unspecified) {
-            return Some(types.contains(HISTORY_EXCLUSION_HINT));
+            return Some(Offer {
+                excluded: types.contains(HISTORY_EXCLUSION_HINT),
+                remote_desktop: types.contains(RUSTDESK_FORMAT),
+            });
         }
     }
     // With no way to ask at all, nothing can be known: record it as before.
     match x11 {
-        Some(x11) => x11.offer_is_excluded(),
-        None => Some(false),
+        Some(x11) => x11.offer(),
+        None => Some(Offer::default()),
     }
 }
 
@@ -569,11 +615,15 @@ impl PollSchedule {
     }
 }
 
+/// `unmarked`: where content comes from when nothing on it says so. GNOME offers the content
+/// of an app that quit again, without RustDesk's mark, so the same content without the mark is
+/// never taken for a new copy.
 fn read_clipboard(
     clipboard: &mut Clipboard,
     capture: &mut CaptureState,
     x11: Option<&X11Selection>,
     wayland: bool,
+    unmarked: Source,
 ) -> Result<Option<Clip>, String> {
     let text = clipboard.get_text().ok().filter(|text| !text.is_empty());
     let text = match text {
@@ -586,17 +636,25 @@ fn read_clipboard(
             Err(_) => None,
         },
     };
-    let exclusion_hint = || offer_has_exclusion_hint(wayland, x11);
+    let offer = || current_offer(wayland, x11);
+    let source = Cell::new(unmarked);
+    let exclusion_hint = || {
+        let offer = offer()?;
+        source.set(match offer.remote_desktop {
+            true => Source::RemoteDesktop,
+            false => unmarked,
+        });
+        Some(offer.excluded)
+    };
     if let Some(text) = text {
         if text.len() > MAX_TEXT_BYTES {
             return Err("Clipboard text exceeds the 8 MiB limit".into());
         }
-        let changed = capture.observe(
-            clipboard_digest(Kind::Text, text.as_bytes()),
-            exclusion_hint,
-        );
+        let digest = clipboard_digest(Kind::Text, text.as_bytes());
+        let changed = capture.observe(digest, exclusion_hint);
         return Ok(changed.map(|private| {
-            if private { Clip::private_text(text, None) } else { Clip::text(text) }
+            let clip = if private { Clip::private_text(text, None) } else { Clip::text(text) };
+            Clip { source: capture.origin(digest, source.get()), ..clip }
         }));
     }
     if let Ok(image) = clipboard.get_image() {
@@ -606,11 +664,12 @@ fn read_clipboard(
         // Images marked private are not kept. Password managers don't copy images, so
         // an owner that can't answer doesn't make an image private.
         let image_hint = || exclusion_hint().or(Some(false));
-        if capture.observe(clipboard_digest(Kind::Image, &image.bytes), image_hint) != Some(false) {
+        let digest = clipboard_digest(Kind::Image, &image.bytes);
+        if capture.observe(digest, image_hint) != Some(false) {
             return Ok(None);
         }
         return image_clip(image.width as u32, image.height as u32, &image.bytes, None)
-            .map(Some)
+            .map(|clip| Some(Clip { source: capture.origin(digest, source.get()), ..clip }))
             .map_err(|error| error.to_string());
     }
     // A temporary read failure must not make our quiet write eligible for recording.
@@ -752,6 +811,7 @@ mod tests {
         let mut capture = CaptureState {
             last: Some(full),
             quiet: true,
+            brought: None,
         };
         assert_eq!(capture.observe(full, || Some(true)), None);
         assert_eq!(capture.observe(full, || None), None);
@@ -761,9 +821,30 @@ mod tests {
         let mut capture = CaptureState {
             last: Some(full),
             quiet: true,
+            brought: None,
         };
         // New content whose owner can't answer is kept as private text (fail closed).
         assert_eq!(capture.observe(partial, || None), Some(true));
+    }
+
+    #[test]
+    fn rustdesk_content_offered_again_without_its_mark_is_still_rustdesks() {
+        let content = clipboard_digest(Kind::Text, b"brought over");
+        let other = clipboard_digest(Kind::Text, b"something else");
+        let mut capture = CaptureState::default();
+        assert_eq!(capture.origin(content, Source::RemoteDesktop), Source::RemoteDesktop);
+        // RustDesk quits: the clipboard is empty for a moment, then GNOME offers it again.
+        capture.last = None;
+        assert_eq!(capture.observe(content, || Some(false)), Some(false));
+        assert_eq!(capture.origin(content, Source::Here), Source::RemoteDesktop);
+        // Copy in FeatherClip's menu makes it this device's own.
+        capture.copied_in_app();
+        assert_eq!(capture.observe(content, || Some(false)), Some(false));
+        assert_eq!(capture.origin(content, Source::Here), Source::Here);
+        // So does copying it after something else.
+        assert_eq!(capture.origin(content, Source::RemoteDesktop), Source::RemoteDesktop);
+        assert_eq!(capture.origin(other, Source::Here), Source::Here);
+        assert_eq!(capture.origin(content, Source::Here), Source::Here);
     }
 
     #[test]

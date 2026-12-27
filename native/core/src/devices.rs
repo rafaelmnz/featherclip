@@ -2014,7 +2014,7 @@ fn accept(
             crate::files::remove_saved(&applied.removed);
             if applied.changed {
                 notify(Event::Changed);
-                hub.kick_all(Some(&id));
+                hub.kick_all(if applied.for_sender { None } else { Some(&id) });
             }
             if let Some(clip) = sync::clipboard_clip(store, &applied) {
                 notify(Event::Clipboard(clip));

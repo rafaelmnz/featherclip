@@ -13,6 +13,7 @@ mod app;
 mod characters;
 pub mod dock;
 pub mod images;
+pub mod paste_wait;
 mod previews;
 #[cfg(test)]
 mod keyboard_tests;

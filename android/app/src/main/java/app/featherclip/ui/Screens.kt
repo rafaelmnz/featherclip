@@ -115,7 +115,7 @@ private fun bold(vararg parts: Pair<String, Boolean>): AnnotatedString = buildAn
 }
 
 @Composable
-private fun Confirm(title: String, text: String, action: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun Confirm(title: String, text: String, action: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     val fc = LocalFc.current
     AlertDialog(
         onDismissRequest = onDismiss,

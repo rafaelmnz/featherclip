@@ -5,10 +5,13 @@
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSApplication, NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSMenu, NSMenuItem, NSStatusBar,
+    NSApplication, NSCellImagePosition, NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSMenu, NSMenuItem, NSStatusBar,
     NSStatusItem, NSVariableStatusItemLength,
 };
-use std::cell::OnceCell;
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    time::Duration,
+};
 use objc2_foundation::{NSData, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
 
 pub const OPEN_MAIN: isize = 0;
@@ -16,6 +19,38 @@ pub const HISTORY: isize = 1;
 pub const QUIT: isize = 2;
 /// A left click on the icon.
 pub const TOGGLE_HISTORY: isize = 3;
+
+thread_local! {
+    static SHOWN: RefCell<Option<Retained<NSStatusItem>>> = const { RefCell::new(None) };
+    /// The newest `notify`: an older one doesn't take its text away.
+    static NOTICE: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Shows a few words next to the menu bar icon for four seconds.
+pub fn notify(message: &str) {
+    let id = NOTICE.get() + 1;
+    NOTICE.set(id);
+    set_title(message);
+    slint::Timer::single_shot(Duration::from_secs(4), move || {
+        if NOTICE.get() == id {
+            set_title("");
+        }
+    });
+}
+
+fn set_title(title: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    SHOWN.with_borrow(|item| {
+        if let Some(button) = item.as_ref().and_then(|item| item.button(mtm)) {
+            button.setImagePosition(if title.is_empty() {
+                NSCellImagePosition::ImageOnly
+            } else {
+                NSCellImagePosition::ImageLeft
+            });
+            button.setTitle(&NSString::from_str(title));
+        }
+    });
+}
 
 struct TargetIvars {
     handle: Box<dyn Fn(isize)>,
@@ -108,6 +143,7 @@ impl StatusItem {
             }
             button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
         }
+        SHOWN.set(Some(item.clone()));
         let _ = target.ivars().menu.set((item.clone(), menu.clone()));
         Some(Self { _item: item, _menu: menu, _target: target })
     }

@@ -181,6 +181,8 @@ impl HistoryDock {
         if !open {
             ui.set_menu_open(false);
             ui.set_entry_menu_open(false);
+            ui.set_confirm_open(false);
+            ui.invoke_forget_number();
         }
         ui.set_reveal(1.);
         self.timer.stop();

@@ -22,8 +22,8 @@ android {
         // 36, not 37: targeting 37 makes Android 17 hold back text messages with a one-time
         // code for hours (FILTER_GENERIC_OTP), which breaks Settings › Copy one-time codes.
         targetSdk = 36
-        versionCode = 903
-        versionName = "0.9.3"
+        versionCode = 904
+        versionName = "0.9.4"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -61,17 +61,17 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom-alpha:2026.11.01")
+    val composeBom = platform("androidx.compose:compose-bom-alpha:2026.12.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.14.0-alpha03")
-    implementation("androidx.core:core-ktx:1.20.0-alpha01")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.12.0-alpha06")
-    implementation("androidx.camera:camera-camera2:1.7.0")
-    implementation("androidx.camera:camera-lifecycle:1.7.0")
-    implementation("androidx.camera:camera-view:1.7.0")
-    implementation("com.google.zxing:core:3.5.4")
-    implementation("cz.adaptech.tesseract4android:tesseract4android:4.8.0")
+    implementation("androidx.core:core-ktx:1.20.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.12.0-rc01")
+    implementation("androidx.camera:camera-camera2:1.8.0-alpha01")
+    implementation("androidx.camera:camera-lifecycle:1.8.0-alpha01")
+    implementation("androidx.camera:camera-view:1.8.0-alpha01")
+    implementation("com.google.zxing:core:3.6.0")
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
 }

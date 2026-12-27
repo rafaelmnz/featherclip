@@ -54,6 +54,35 @@ pub fn make_panel(window: &slint::Window) {
     }
 }
 
+/// How long a window stays hidden before its memory is given back: reopening it right away
+/// costs nothing extra.
+const RELEASE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// FeatherClip spends most of its life with no window showing, but a hidden window keeps its
+/// last picture (twice: Slint's and Core Animation's copy; tens of MB on a large Retina
+/// display). Drops it once the window has been hidden for a moment; Slint draws the whole
+/// window again when it shows.
+pub fn release_when_hidden<T: slint::ComponentHandle + 'static>(view: slint::Weak<T>) {
+    slint::Timer::single_shot(RELEASE_AFTER, move || {
+        let Some(ui) = view.upgrade().filter(|ui| !ui.window().is_visible()) else {
+            return;
+        };
+        if let Some(view) = ns_window(ui.window()).and_then(|window| window.contentView()) {
+            use objc2::{msg_send, runtime::AnyObject};
+            // SAFETY: `layer` and `sublayers` return a CALayer and an array of them (or nil),
+            // and nil contents are allowed. The picture is in a sublayer Slint's renderer adds.
+            unsafe {
+                let layer: Option<Retained<AnyObject>> = msg_send![&*view, layer];
+                let layers: Option<Retained<objc2_foundation::NSArray<AnyObject>>> =
+                    layer.and_then(|layer| msg_send![&*layer, sublayers]);
+                for layer in layers.iter().flat_map(|layers| layers.iter()) {
+                    let _: () = msg_send![&*layer, setContents: std::ptr::null::<AnyObject>()];
+                }
+            }
+        }
+    });
+}
+
 /// FeatherClip is a menu-bar app (`LSUIElement`): while the main window shows it becomes a
 /// regular app with a Dock icon and app menu, and goes back to the menu bar when it hides.
 /// Event driven: call the returned function when the main window may have been shown or
@@ -71,6 +100,9 @@ pub fn follow_main_window(main: slint::Weak<featherclip_desktop::FeatherClip>) -
             regular.set(Some(visible));
             let policy = if visible { NSApplicationActivationPolicy::Regular } else { NSApplicationActivationPolicy::Accessory };
             NSApplication::sharedApplication(mtm).setActivationPolicy(policy);
+            if !visible {
+                release_when_hidden(main.clone());
+            }
         }
     };
     apply();

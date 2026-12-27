@@ -30,7 +30,7 @@ fn installed(language: &OcrLanguage) -> Option<Language> {
     let languages = OcrEngine::AvailableRecognizerLanguages().ok()?;
     languages.into_iter().find(|candidate| {
         candidate.LanguageTag().is_ok_and(|name| {
-            let name = name.to_string().to_ascii_lowercase();
+            let name = name.to_string_lossy().to_ascii_lowercase();
             name == prefix || name.starts_with(&format!("{prefix}-"))
         })
     })
@@ -80,7 +80,7 @@ fn read(png: &[u8], languages: &[&OcrLanguage], thorough: bool) -> history::Resu
     let result = engine.RecognizeAsync(&bitmap)?.join()?;
     let mut lines = Vec::new();
     for line in result.Lines()? {
-        lines.push(line.Text()?.to_string());
+        lines.push(line.Text()?.to_string_lossy());
     }
     Ok(lines.join("\n"))
 }

@@ -3,6 +3,7 @@
 //!   on key-up (owner decision, `START-HERE.md` §3);
 //! - the optional key shortcut from Settings › Shortcuts;
 //! - pressing ⌘V for automatic paste.
+use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, kCFRunLoopCommonModes};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventMask, CGEventTapLocation, CGEventTapOptions,
@@ -244,6 +245,12 @@ fn decide(shared: &Arc<Shared>, kind: CGEventType, key: CGKeyCode, flags: u64, r
         hold.generation += 1;
     }
     Decision::Pass
+}
+
+/// Whether a modifier is held that would turn ⌘V into another shortcut.
+pub fn other_modifier_held() -> bool {
+    let others = NSEventModifierFlags::Shift | NSEventModifierFlags::Option | NSEventModifierFlags::Control;
+    NSEvent::modifierFlags_class().intersects(others)
 }
 
 /// Presses ⌘V in the frontmost app (needs Accessibility).

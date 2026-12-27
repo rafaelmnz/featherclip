@@ -19,6 +19,7 @@ pub fn image_clip(width: u32, height: u32, pixels: &[u8], name: Option<String>) 
     let clip = Clip {
         private: false,
         keep: None,
+        source: featherclip_core::history::Source::Here,
         kind: Kind::Image,
         body: name.unwrap_or_else(|| {
             crate::history::screenshot_name(crate::history::now_seconds())

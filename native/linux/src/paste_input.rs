@@ -169,7 +169,8 @@ fn paste_x11(target: desktop::X11Focus) -> crate::history::Result<()> {
     let control = find_key(0xffe3)?;
     let shift = target.terminal.then(|| find_key(0xffe1)).transpose()?;
     let v = find_key(u32::from(b'v'))?;
-    let deadline = Instant::now() + Duration::from_millis(300);
+    // Ctrl may still be held from pasting with a number: leave time to let go of it.
+    let deadline = Instant::now() + Duration::from_secs(1);
     loop {
         let focus = connection.get_input_focus()?.reply()?.focus;
         if desktop::top_level(&connection, root, focus) == Some(target.window) {

@@ -15,7 +15,7 @@ use windows::{
         },
         UI::{
             Shell::{
-                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW,
+                NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW,
                 Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
@@ -151,6 +151,28 @@ pub fn remove() {
             };
             let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
         }
+    });
+}
+
+/// Shows a short message as a silent Windows notification from the tray icon.
+pub fn notify(message: &str) {
+    TRAY.with(|tray| {
+        let tray = tray.borrow();
+        let Some(tray) = tray.as_ref().filter(|tray| tray.icon) else { return };
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: tray.window,
+            uID: ICON_ID,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_NOSOUND,
+            ..Default::default()
+        };
+        // The last unit stays zero.
+        let end = data.szInfo.len() - 1;
+        for (target, source) in data.szInfo[..end].iter_mut().zip(message.encode_utf16()) {
+            *target = source;
+        }
+        let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
     });
 }
 

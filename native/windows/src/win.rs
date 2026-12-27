@@ -19,7 +19,7 @@ use windows::{
             Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT, SendInput, SetFocus},
             WindowsAndMessaging::{
                 BringWindowToTop, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-                SW_SHOW, SetForegroundWindow, ShowWindow,
+                GA_ROOTOWNER, GetAncestor, SW_SHOW, SetForegroundWindow, ShowWindow,
             },
         },
     },
@@ -98,6 +98,19 @@ pub fn force_foreground(window: HWND) {
         if joined {
             let _ = AttachThreadInput(ours, theirs, false);
         }
+    }
+}
+
+/// Whether `target` is in front, or a window that belongs with it: its owner or a dialog of
+/// it. Not just any window of the same app: that can be another document, or the taskbar.
+pub fn in_front(target: HWND) -> bool {
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.is_invalid() {
+            return false;
+        }
+        let owner = GetAncestor(front, GA_ROOTOWNER);
+        front == target || (!owner.is_invalid() && owner == GetAncestor(target, GA_ROOTOWNER))
     }
 }
 

@@ -24,7 +24,7 @@ Windows cross-compiled, Android with cargo-ndk and Gradle.
 `build/release.sh` deletes `native/dist` first: build the `.deb` files first, or copy each
 package out before the next build.
 
-## Exact versions used (0.9.2)
+## Exact versions used (0.9.4)
 
 | Tool | Version | Pinned by |
 |---|---|---|
@@ -36,14 +36,14 @@ package out before the next build.
 | LLVM, LLD (Windows cross-build) | Homebrew `llvm`/`lld` 22 | `tools/cargo-windows.sh` |
 | cargo-xwin (MSVC CRT and Windows SDK download) | 0.23 | |
 | NSIS (`makensis`) | 3.13 | |
-| macOS (build machine) | 27.3, Apple silicon | |
-| Xcode | 27.2 (for `actool`, the macOS 26 app icon) | |
+| macOS (build machine) | 27.4, Apple silicon | |
+| Xcode | 27.3 (for `actool`, the macOS 26 app icon) | |
 | JDK | Temurin 21.0.13 | |
 | Android SDK | platform `android-37.2`, build-tools 37.0.0 | `android/app/build.gradle.kts` |
 | Android NDK | 30.0.16248370 | newest in `$ANDROID_HOME/ndk` |
 | cargo-ndk | 4.1.2 | `cargo install cargo-ndk --version 4.1.2 --locked` |
-| Gradle | 9.9.2 | `android/gradle/wrapper/gradle-wrapper.properties` |
-| Android Gradle plugin, Kotlin Compose plugin | 9.6.0-alpha06, 2.5.0-RC2 | `android/build.gradle.kts` |
+| Gradle | 9.9.4 | `android/gradle/wrapper/gradle-wrapper.properties` |
+| Android Gradle plugin, Kotlin Compose plugin | 9.7.0-alpha01, 2.5.20-Beta1 | `android/build.gradle.kts` |
 | Node.js (icons only) | 24.22 | `tools/icons/package-lock.json` (Playwright's Chromium) |
 
 ## Linux (.deb, arm64 or amd64)

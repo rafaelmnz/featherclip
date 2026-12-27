@@ -5,7 +5,7 @@
 use crate::{
     devices::{Devices, Event, Options, Request},
     files,
-    history::{Clip, Kind, Result, Store},
+    history::{Clip, Kind, Result, Source, Store},
 };
 use std::{
     fs,
@@ -518,5 +518,90 @@ fn private_text_syncs_only_when_allowed_and_expires_everywhere() -> Result<()> {
     assert_eq!(a.store.remove_expired()?.len(), 2);
     a.devices().changed();
     wait_until("expired on b", || b.texts() == ["plain marker"]);
+    Ok(())
+}
+
+/// A clip a remote desktop session brought to one device never reaches the others, nor does
+/// its deletion, through any route: live, catch-up after a restart, or relayed.
+#[test]
+fn remote_desktop_clips_never_reach_other_devices() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut a = Node::new(root.path(), "a")?;
+    let b = Node::new(root.path(), "b")?;
+    pair(&a, &b);
+    let bring = |node: &Node, text: &str| -> Result<()> {
+        node.store.capture(&Clip { source: Source::RemoteDesktop, ..Clip::text(text.into()) })?;
+        node.devices().changed();
+        Ok(())
+    };
+    let known = |node: &Node| -> i64 {
+        node.store
+            .connection
+            .query_row("SELECT (SELECT count(*) FROM history)+(SELECT count(*) FROM tombstones)", [], |row| row.get(0))
+            .unwrap()
+    };
+    bring(&a, "deleted later")?;
+    bring(&a, "kept here")?;
+    a.copy("marker 1")?;
+    wait_until("marker 1 on b", || b.texts() == ["marker 1"]);
+    a.store.toggle_pin(a.id_of("kept here"))?;
+    a.store.remove(a.id_of("deleted later"))?;
+    a.copy("marker 2")?;
+    wait_until("marker 2 on b", || b.texts().len() == 2);
+    a.stop();
+    b.copy("marker 3")?;
+    a.start()?;
+    wait_until("marker 3 on a", || a.texts().len() == 4);
+    assert_quiet(&[&a, &b]);
+    // A third device gets the whole history of both, except that clip.
+    let c = Node::new(root.path(), "c")?;
+    pair(&b, &c);
+    pair(&a, &c);
+    wait_until("the markers on c", || c.texts().len() == 3);
+    assert_quiet(&[&a, &b, &c]);
+    for node in [&b, &c] {
+        assert_eq!(known(node), 3, "{}: neither the clip nor its deletion", node.name);
+        assert!(node.texts().iter().all(|text| text.starts_with("marker")));
+    }
+    assert!(a.texts().contains(&"kept here".to_owned()));
+    Ok(())
+}
+
+/// The same content sent by a paired device, or copied normally, makes it an ordinary clip.
+#[test]
+fn a_peers_copy_turns_a_remote_desktop_clip_into_an_ordinary_one() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let a = Node::new(root.path(), "a")?;
+    let b = Node::new(root.path(), "b")?;
+    // Copied on b before the pair knows each other; brought to a (and pinned) afterwards,
+    // so a's clocks are the newer ones.
+    b.copy("shared words")?;
+    b.copy("other words")?;
+    thread::sleep(Duration::from_millis(20));
+    for text in ["shared words", "other words"] {
+        a.store.capture(&Clip { source: Source::RemoteDesktop, ..Clip::text(text.into()) })?;
+    }
+    a.store.toggle_pin(a.id_of("shared words"))?;
+    pair(&a, &b);
+    wait_until("the pin reaches b", || b.pinned("shared words"));
+    assert_quiet(&[&a, &b]);
+    assert_eq!((a.texts().len(), b.texts().len()), (2, 2));
+    assert!(a.pinned("shared words") && !a.pinned("other words"));
+    let local: i64 = a.store.connection.query_row("SELECT count(*) FROM local_clips", [], |row| row.get(0))?;
+    assert_eq!(local, 0);
+    // From here on it is one clip: a deletion on a syncs.
+    a.store.remove(a.id_of("shared words"))?;
+    a.devices().changed();
+    wait_until("the deletion reaches b", || b.texts() == ["other words"]);
+
+    // An edit elsewhere that ends in text a remote desktop session brought here.
+    a.store.capture(&Clip { source: Source::RemoteDesktop, ..Clip::text("edited words".into()) })?;
+    a.store.toggle_pin(a.id_of("edited words"))?;
+    b.store.edit(b.id_of("other words"), "edited words".into())?;
+    b.devices().changed();
+    wait_until("the edit reaches a", || a.texts() == ["edited words"]);
+    wait_until("the pin set on a reaches b", || b.pinned("edited words"));
+    assert!(a.pinned("edited words"));
+    assert_quiet(&[&a, &b]);
     Ok(())
 }

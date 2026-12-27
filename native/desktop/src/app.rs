@@ -969,6 +969,14 @@ impl<P: Platform> App<P> {
         };
         ui.set_marks(screens::model(marks));
         ui.set_marked_count(marked.len() as i32);
+        let pinned = ui
+            .get_items()
+            .iter()
+            .filter(|row| row.pinned && marked.contains(&row.id))
+            .count();
+        ui.set_marked_pinned_count(pinned as i32);
+        let one_file = marked.len() == 1 && ui.get_items().iter().any(|row| row.kind == "file" && marked.contains(&row.id));
+        ui.set_marked_file(one_file);
     }
 
     fn select_history(&self, index: i32, control: bool, shift: bool) {
@@ -1187,6 +1195,7 @@ impl<P: Platform> App<P> {
     }
 
     fn toggle_history(self: &Rc<Self>) {
+        crate::paste_wait::cancel();
         // The expiry timer runs on a clock that pauses during sleep: check on opening too.
         if !self.platform.history_window_open() {
             self.remove_expired_private();
@@ -1234,6 +1243,8 @@ impl<P: Platform> App<P> {
                         app.request_previews(ui);
                     }
                 }));
+                // Closed most of the time: the pages the history read needn't stay in memory.
+                ui.on_closed(self.action(|app| app.store.borrow().shrink_memory()));
                 ui.on_add_file(self.action(|app| app.choose_path(false)));
                 let app = Rc::downgrade(self);
                 characters::connect(
@@ -1423,7 +1434,12 @@ impl<P: Platform> App<P> {
         let result = self.outgoing_clip(id);
         match result {
             Ok(Some(clip)) if clip.kind == Kind::File => self.open_file(&clip),
-            Ok(Some(clip)) => self.paste_clip(clip, true),
+            Ok(Some(clip)) => {
+                // Pasting a clip that a remote desktop session brought here must not record
+                // it as copied on this device: it would start to sync.
+                let record = clip.source == history::Source::Here;
+                self.paste_clip(clip, record);
+            }
             Ok(None) => self.set_status("Clipboard entry was removed"),
             Err(error) => self.set_status(error.to_string()),
         }

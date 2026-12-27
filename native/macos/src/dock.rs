@@ -164,6 +164,8 @@ impl HistoryDock {
         if !open {
             ui.set_menu_open(false);
             ui.set_entry_menu_open(false);
+            ui.set_confirm_open(false);
+            ui.invoke_forget_number();
         }
         ui.set_reveal(1.);
         self.timer.stop();
@@ -243,6 +245,8 @@ impl HistoryDock {
             dock.fresh.set(true);
             // FeatherClip spends most of its life hidden: release the cards and previews.
             ui.set_items(Default::default());
+            ui.invoke_closed();
+            appkit::release_when_hidden(ui.as_weak());
             if let Some(action) = action {
                 action();
             }

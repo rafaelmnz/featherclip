@@ -68,7 +68,7 @@ Dark (stored as `theme-mode` 0/1/2, default System); System follows the OS throu
 | `g-blue` / `-bg` / `-fg` | `#1a73e8` / `#d3e3fd` / `#041e49` | `#a8c7fa` / `#0842a0` / `#d3e3fd` | Text clips, device and dialog circles, pairing code (first four characters), info banner |
 | `g-green` / `-bg` / `-fg` | `#1e8e3e` / `#c4eed0` / `#072711` | `#6dd58c` / `#0f5223` / `#c4eed0` | Link clips, "This device" tag, online dot, "End-to-end encrypted" chip, pairing code (last four) |
 | `g-yellow` / `-bg` / `-fg` | `#e37400` / `#fef0c7` / `#3b2500` | `#fdd663` / `#593e00` / `#fef0c7` | HTML clips |
-| `g-red` / `-bg` / `-fg` | `#d93025` / `#fce8e6` / `#410e0b` | `#f2b8b5` / `#690d07` / `#fce8e6` | Image clips, Delete, Forget, Quit, danger pill (white text), errors |
+| `g-red` / `-bg` / `-fg` | `#d93025` / `#fce8e6` / `#410e0b` | `#f2b8b5` / `#690d07` / `#fce8e6` | Image clips, Delete, Forget, Quit, danger pill, errors |
 
 Colours outside `Palette`, all in the Slint file:
 
@@ -195,7 +195,7 @@ Label 13.5px, 600, centred. Variants:
 | default | `selected`; hover `surface-high` | `on-selected` |
 | `primary` | `primary`; pressed `primary.darker(0.1)` | `on-primary` |
 | `flat` | transparent; hover `surface-high` | `on-selected` |
-| `danger` | `g-red` | `#ffffff` |
+| `danger` | `g-red` | `#ffffff`; dark: `g-red-bg` (7:1 on the light red) |
 | disabled | `surface-high` | `muted` |
 
 ### StepperButton
@@ -315,7 +315,7 @@ hover, above the glyph (below it in the top row).
 **Devices.** Padding 22/22/20, spacing 10. "My devices" label (26px box, inset 4), this
 device's `DeviceCard` (tap → Device details). A scroll area: "Paired devices" label, then
 one row per peer: its `DeviceCard` (not interactive, with presence) and a tonal red
-`delete` IconButton ("Forget <name>"), spacing 8. Without peers: an `EmptyCard`, 210px tall,
+`delete` IconButton ("Forget <name>", opens the Forget dialog), spacing 8. Without peers: an `EmptyCard`, 210px tall,
 icon `devices`, "No paired devices yet" / "Open Pairing here and scan the QR code with your
 phone, or use Join a device on a computer." At the bottom right, the **Join a device**
 extended FAB: 212×48, radius 16, `selected` (hover `g-blue-bg`, pressed `primary`), shadow
@@ -362,6 +362,12 @@ min(400, window − 32) × 212, radius 28, padding 24, spacing 12: a 40px `g-blu
 20px `devices`, "Allow <name> to connect?" 19px 700; "It typed this device's code. Once
 allowed, the two devices share their clipboard history." 13px `muted`; flat "Don't allow"
 and primary "Allow" (min 106) pills, 40px. Escape denies, Return allows.
+
+**Forget dialog** (the bin of a paired device; `QuestionCard` in the Slint file). Same card as the Allow dialog (it grows with a
+long name), with a 40px `g-red-bg` circle and 20px `delete` in `g-red`: "Forget <name>?" 19px
+700; "The two devices stop syncing, and have to be paired again to reconnect. Clips already in
+your history stay." 13px `muted`; default "Cancel" and danger "Forget" (min 106) pills, 40px.
+Escape, Return and a click outside cancel.
 
 **Set shortcut dialog.** Scrim `#0000007a`, card min(404, window − 28) × 338 (370 with an
 error), radius 28, padding 24, spacing 16: a 40px `g-blue-bg` circle with 20px `keyboard` and
@@ -473,11 +479,21 @@ Group titles, then rows as *label* (action, icon, tint), default or range.
   for images), same style. Rows: Copy, Cut, Edit (images: Open image), Copy text (images
   only, OCR), Pin / Unpin, Delete or "Delete selected (N)" (`delete`, `g-red`). Rows are
   clamped 6px inside the window.
+- **Pinned clip question:** deleting (menu or Delete key) or cutting a pinned clip, or
+  deleting marked clips with a pinned one among them, asks first: `#0000007a` over the whole
+  panel and the same card as the Forget dialog (`QuestionCard`), with a `delete` (or `cut`)
+  icon, "Delete pinned clip?", "Delete 3 clips?" or "Cut pinned clip?", what happens to it,
+  and "Cancel" and danger "Delete" / "Cut". Return confirms, Escape or a click outside
+  cancels, and a held key never answers it, nor does a key pressed at it do anything more until it is let go. Nothing scrolls or pastes behind it.
+  Unpinned clips are deleted right away.
 - **Tiles strip** (y 66 to window − 12, clipped, scrolls horizontally): tiles are square,
   `card-size = max(172, window height − 92)`, 14px apart, starting at x 18. Pinned clips
   come first. When there are pinned and unpinned clips, a 14px extra gap holds a divider:
   2px wide, radius 1, `primary` at alpha 0.35, from y 16 to strip height − 12. Only the
-  visible tiles (+2) exist. Empty: "No matching clipboard items" (600, `muted`, centred).
+  visible tiles (+2) exist. The strip moves freely, not tile by tile: at 100 % sensitivity
+  72px of touchpad travel (either axis) passes one tile, a wheel notch two (up to four when
+  spun fast), gliding 120ms `ease-out`. The selection moves only to stay on screen, and to
+  the first or last tile at either end; when all tiles fit, scrolling moves it (one tile a notch). Empty: "No matching clipboard items" (600, `muted`, centred).
 - **Emoji / Symbols panel:** replaces the strip (x 18, y 68, width − 36, to 14px from the
   bottom). `Characters`: radius 20, `surface`, 1px `outline-subtle`. Rows are 34px for a
   group title (13px 600 `muted`, at y 12) or 43px for glyphs. Glyph cells are 40×40, radius
@@ -502,7 +518,10 @@ Group titles, then rows as *label* (action, icon, tint), default or range.
 
   Kind name at 16,8 (15.5px 700); age at 16,27 (12px 500, fg at alpha 0.75). Kind badge: a
   34px circle at y 9, 48px from the right edge (74 when pinned), `surface` at alpha 0.78
-  (0.36 dark), with a 19px kind icon. Pinned: a 24px `primary` circle 34px from the right at
+  (0.36 dark), with a 19px kind icon. While Ctrl (⌘ on macOS) is held, the tiles entirely
+  on screen (nine at most) show a number there instead, counted from the first of them, also
+  while the strip moves; in a window too narrow for a whole tile, the one that shows most is 1.
+  `primary` circle, `on-primary` digit 15.5px 700, no animation. Pinned: a 24px `primary` circle 34px from the right at
   y 14 with a 13px `on-primary` `pin`.
 - **Body** (from y 52):
   - Text / HTML / File: the text at 14,12 (15px, word-wrap, elided), metadata at the bottom
@@ -513,7 +532,9 @@ Group titles, then rows as *label* (action, icon, tint), default or range.
     when previews are on and there is one. Otherwise an inner `surface` box (inset 12,
     radius 14) with the page description (13.5px) or a 30px `link` icon and the title. Below:
     the title (14.5px 700) at 50px from the bottom and the URL (12.5px `muted`) at 27px.
-- **Input:** click selects (Ctrl/Shift for several); double-click or Return pastes; drag
+- **Input:** click selects (Ctrl/Shift for several); double-click or Return pastes; Ctrl (⌘) +
+  1–9 pastes the tile with that number when the number is let go, also from the search
+  field, and a number no tile shows does nothing; drag
   after 8px of movement or a 220 ms hold starts a drag-and-drop; right click opens the clip
   menu.
 
@@ -582,7 +603,8 @@ Same tokens and component specs, rebuilt in Compose. Font: the system default
 - **History cards** (`History.kt`): a staggered grid (12dp gaps). Cards have radius 20, a
   52dp tonal header (kind 15.5sp bold, age 12sp at alpha 0.75), a 34dp badge circle and a
   24dp pin circle, as on the desktop. Image badges are 24dp `#cc1f1f1f` chips. Long press
-  opens a bottom sheet of actions.
+  opens a bottom sheet of actions. Deleting or cutting a pinned clip asks first in an alert
+  dialog ("Delete pinned clip?").
 - **Notification sound:** Settings › Sync › *Notification sound* opens a dialog "Tap a sound
   to hear it" with the same seven sounds: rows with a 20dp ring (2dp border, 10dp
   `primary` dot), name 15sp and description 12sp; a tap selects and plays; "Done" closes.

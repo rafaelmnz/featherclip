@@ -7,10 +7,10 @@
 use featherclip_core::{history, storage};
 use featherclip_desktop::{
     DragGeometry, Events, FeatherClip, HistoryWindow, LaunchMode, OcrLanguage, Platform, RowAction,
-    SHORTCUT_PREFERENCE, SettingRow, Shortcut as _, screens, snapshot,
+    SHORTCUT_PREFERENCE, SettingRow, Shortcut as _, paste_wait, screens, snapshot,
 };
 use history::{Clip, Store};
-use objc2_app_kit::NSApplicationActivationOptions;
+use objc2_app_kit::{NSApplicationActivationOptions, NSWorkspace};
 use objc2_foundation::{NSString, NSURL};
 use slint::{ComponentHandle, winit_030::WinitWindowAccessor};
 use std::{
@@ -19,6 +19,9 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+
+#[global_allocator]
+static ALLOCATOR: memory::Allocator = memory::Allocator;
 
 /// `FEATHERCLIP_DEBUG=1`: key, shortcut and window events on stderr (development aid).
 macro_rules! debug {
@@ -38,6 +41,7 @@ mod files;
 mod fonts;
 mod keyboard;
 mod login;
+mod memory;
 mod ocr;
 mod pasteboard;
 mod shortcut;
@@ -48,7 +52,15 @@ pub type EventMessage = featherclip_desktop::EventMessage<shortcut::Shortcut>;
 const HOLD_PREFERENCE: &str = "hold-command-v";
 const HOLD_TIME_PREFERENCE: &str = "hold-command-v-ms";
 const HOLD_TIME_DEFAULT: i32 = 500;
+const COPIED: &str = "Copied to clipboard. Press ⌘V to paste.";
 const ACCESSIBILITY_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+/// The clip is on the clipboard, but FeatherClip can't press ⌘V. Both its windows are closed
+/// or behind, so the menu bar says it too.
+fn tell_to_paste(messages: &Arc<dyn Fn(EventMessage) + Send + Sync>) {
+    status::notify("Press ⌘V to paste");
+    messages(EventMessage::Status(COPIED.into()));
+}
 
 struct MacOs {
     dock: Rc<dock::HistoryDock>,
@@ -222,16 +234,32 @@ impl Platform for MacOs {
                     return;
                 }
                 if !keyboard::trusted() {
-                    messages(EventMessage::Status("Copied to clipboard. Press ⌘V to paste.".into()));
+                    tell_to_paste(&messages);
                     return;
                 }
                 let target = dock.upgrade().and_then(|dock| dock.take_previous());
-                let activated = target.is_some_and(|app| app.activateWithOptions(NSApplicationActivationOptions::empty()));
+                let activated = target
+                    .as_ref()
+                    .is_some_and(|app| app.activateWithOptions(NSApplicationActivationOptions::empty()));
                 if !activated && let Some(mtm) = objc2::MainThreadMarker::new() {
                     objc2_app_kit::NSApplication::sharedApplication(mtm).hide(None);
                 }
-                // Give the app a moment to come to the front before pressing ⌘V.
-                slint::Timer::single_shot(Duration::from_millis(120), keyboard::post_command_v);
+                let Some(target) = target else {
+                    // No app to look for: give whichever is next a moment to come to the front.
+                    slint::Timer::single_shot(Duration::from_millis(120), keyboard::post_command_v);
+                    return;
+                };
+                let process = target.processIdentifier();
+                paste_wait::when_in_front(
+                    move || {
+                        NSWorkspace::sharedWorkspace()
+                            .frontmostApplication()
+                            .is_some_and(|front| front.processIdentifier() == process)
+                    },
+                    keyboard::other_modifier_held,
+                    keyboard::post_command_v,
+                    move || tell_to_paste(&messages),
+                );
             }),
         );
     }

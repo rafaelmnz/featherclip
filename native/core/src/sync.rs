@@ -113,10 +113,14 @@ fn node(connection: &Connection) -> Result<Vec<u8>> {
 
 /// Queues the clip's current state for every peer except `origin` (the device
 /// it came from).
-/// Private clips that may not sync stay out of the change log.
-pub(crate) fn keep_local_private(connection: &Connection, uid: &[u8]) -> Result<()> {
+/// Private clips that may not sync, and clips from a remote desktop session, stay out of
+/// the change log.
+pub(crate) fn keep_local(connection: &Connection, uid: &[u8]) -> Result<()> {
     connection
-        .prepare_cached("DELETE FROM changes WHERE uid=?1 AND uid IN (SELECT uid FROM private_clips WHERE local<>0)")?
+        .prepare_cached(
+            "DELETE FROM changes WHERE uid=?1 AND (uid IN (SELECT uid FROM private_clips WHERE local<>0)
+                                                   OR uid IN (SELECT uid FROM local_clips))",
+        )?
         .execute([uid])?;
     Ok(())
 }
@@ -146,7 +150,7 @@ fn keep_private(connection: &Connection, uid: &[u8]) -> Result<()> {
         .query_row([uid], |row| row.get(0))?;
     if private {
         connection.execute("UPDATE history SET search_text='' WHERE uid=?1 AND search_text<>''", [uid])?;
-        keep_local_private(connection, uid)?;
+        keep_local(connection, uid)?;
     }
     Ok(())
 }
@@ -163,7 +167,8 @@ pub(crate) fn log_change(connection: &Connection, uid: &[u8], origin: Option<&st
 
 /// Deletes a clip everywhere: records a tombstone that is sent to all peers.
 /// Private text that never left this device gets a local tombstone instead: its
-/// fingerprint (an unkeyed hash of the text) must not reach other devices.
+/// fingerprint (an unkeyed hash of the text) must not reach other devices. So does a clip
+/// from a remote desktop session, which no other device knows about.
 /// Returns saved files that should be removed from disk once committed.
 pub(crate) fn delete_clip(
     connection: &Connection,
@@ -183,7 +188,10 @@ pub(crate) fn delete_clip(
     };
     // Read before the DELETE: the private_gone trigger removes the row.
     let local_only: bool = connection
-        .prepare_cached("SELECT EXISTS(SELECT 1 FROM private_clips WHERE uid=?1 AND local=1)")?
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM private_clips WHERE uid=?1 AND local=1)
+                 OR EXISTS(SELECT 1 FROM local_clips WHERE uid=?1)",
+        )?
         .query_row([uid], |row| row.get(0))?;
     // A local tombstone is never sent and only needs the id: for private text, keep
     // no hash of it at all.
@@ -375,7 +383,9 @@ fn plan(connection: &Connection, header: &Header) -> Result<Plan> {
     )? {
         // The same content under another id (an edit elsewhere produced it):
         // every device keeps the smaller id, so they all converge.
-        return Ok(if header.uid[..] < row.uid[..] {
+        return Ok(if is_local(connection, &row.uid)? {
+            adopt(row, header)
+        } else if header.uid[..] < row.uid[..] {
             compare(row, header, true)
         } else {
             Plan::Skip
@@ -388,6 +398,20 @@ fn plan(connection: &Connection, header: &Header) -> Result<Plan> {
         return Ok(Plan::Reject);
     }
     Ok(Plan::Insert)
+}
+
+/// Whether a remote desktop session brought this clip here (see `local_clips`).
+fn is_local(connection: &Connection, uid: &[u8]) -> Result<bool> {
+    Ok(connection
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM local_clips WHERE uid=?1)")?
+        .query_row([uid], |row| row.get(0))?)
+}
+
+/// A peer sends a clip that a remote desktop session had already brought here: the peer's
+/// version counts, whatever this device's clocks say, except for a pin set here since.
+fn adopt(row: Row, header: &Header) -> Plan {
+    let pin = !(row.favorite && row.pin > header.pin);
+    Plan::Update { row, content: true, pin, payload: false, merge: true }
 }
 
 fn compare(row: Row, header: &Header, merge: bool) -> Plan {
@@ -410,6 +434,8 @@ fn compare(row: Row, header: &Header, merge: bool) -> Plan {
 #[derive(Default)]
 pub(crate) struct Applied {
     pub changed: bool,
+    /// The sender has something to learn in return (a pin set here).
+    pub for_sender: bool,
     /// Newest clip that should go to this device's clipboard: (saved_at, uid).
     pub clipboard: Option<(i64, Vec<u8>)>,
     pub files_queued: bool,
@@ -494,6 +520,8 @@ fn apply(
                 payload: needs_payload,
                 merge,
             } => {
+                let adopted = is_local(connection, &row.uid)?;
+                connection.execute("DELETE FROM local_clips WHERE uid=?1", [&row.uid])?;
                 if merge && row.uid[..] != *uid {
                     connection.execute(
                         "INSERT OR REPLACE INTO tombstones(uid,hlc,local,kind,fingerprint,deleted_at)
@@ -514,10 +542,25 @@ fn apply(
                     connection.execute("DELETE FROM tombstones WHERE uid=?1", [uid])?;
                 }
                 let mut file_changed = false;
+                let mut pinned_here = None;
                 if content {
                     if needs_payload {
                         let clip = received.take().ok_or("Missing clip contents")?;
                         file_changed = kind == Kind::File;
+                        // An edit elsewhere can end in text a remote desktop session
+                        // brought here: one clip per content, and the
+                        // brought clip's newer pin moves to it.
+                        pinned_here = connection
+                            .query_row(
+                                "DELETE FROM history WHERE kind=?1 AND fingerprint=?2 AND id<>?3
+                                     AND uid IN (SELECT uid FROM local_clips)
+                                 RETURNING favorite,pin_hlc",
+                                params![header.kind, &header.fp[..], row.id],
+                                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?)),
+                            )
+                            .optional()?
+                            .filter(|(favorite, clock)| *favorite && *clock > header.pin && *clock > row.pin)
+                            .map(|(_, clock)| clock);
                         connection.execute(
                             "UPDATE history SET kind=?2,body=?3,search_text=?4,image=?5,fingerprint=?6,
                                     file_size=?7,file_ready=CASE WHEN ?8 THEN 0 ELSE file_ready END,
@@ -549,8 +592,19 @@ fn apply(
                         params![row.id, header.favorite, header.pin],
                     )?;
                 }
+                if let Some(clock) = pinned_here {
+                    connection.execute(
+                        "UPDATE history SET favorite=1,pin_hlc=?2 WHERE id=?1",
+                        params![row.id, clock],
+                    )?;
+                }
                 let pending_file = kind == Kind::File && (file_changed || !row.file_ready);
                 finish_update(connection, uid, kind, !pending_file, origin, applied)?;
+                if (adopted && !pin) || pinned_here.is_some() {
+                    // The sender doesn't know this device's pin yet.
+                    applied.for_sender = true;
+                    log_change(connection, uid, None)?;
+                }
                 received_private(connection, uid, header)?;
                 keep_private(connection, uid)?;
             }
@@ -605,6 +659,7 @@ fn received_clip(kind: Kind, header: &Header, payload: Payload) -> Result<Clip> 
     let clip = Clip {
         private: false,
         keep: None,
+        source: crate::history::Source::Here,
         kind,
         body: payload.body,
         search_text: payload.search_text,
@@ -640,6 +695,7 @@ fn outgoing(connection: &Connection, uid: &[u8]) -> Result<Option<Header>> {
             "SELECT kind,fingerprint,hlc,pin_hlc,favorite,saved_at,copied,file_size,file_ready,
                     (SELECT expires_at FROM private_clips p WHERE p.uid=history.uid),
                     coalesce((SELECT local FROM private_clips p WHERE p.uid=history.uid),0)
+                        OR EXISTS(SELECT 1 FROM local_clips l WHERE l.uid=history.uid)
              FROM history WHERE uid=?1",
         )?
         .query_row([uid], |row| {
