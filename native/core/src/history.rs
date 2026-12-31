@@ -303,8 +303,9 @@ enum Origin {
 const ECHO_WINDOW_MS: i64 = 10_000;
 
 /// Records a clip as private, with its expiry from `keep` or the "Keep private text"
-/// setting, and whether it may sync ("Sync private text").
-fn mark_private(connection: &Connection, uid: &[u8], keep: Option<i64>) -> Result<()> {
+/// setting, and whether it may sync ("Sync private text"; text a remote desktop session
+/// brought never does, so it can't hide or remove another device's own clip).
+fn mark_private(connection: &Connection, uid: &[u8], keep: Option<i64>, brought: bool) -> Result<()> {
     let setting = |key: &str| -> Option<String> {
         connection
             .query_row("SELECT value FROM preferences WHERE key=?1", [key], |row| row.get(0))
@@ -315,7 +316,7 @@ fn mark_private(connection: &Connection, uid: &[u8], keep: Option<i64>) -> Resul
     let keep = keep.unwrap_or_else(|| {
         setting(PRIVATE_KEEP).and_then(|value| value.parse().ok()).unwrap_or(PRIVATE_KEEP_DEFAULT)
     });
-    let sync = setting(PRIVATE_SYNC).is_some_and(|value| value == "1");
+    let sync = !brought && setting(PRIVATE_SYNC).is_some_and(|value| value == "1");
     connection.execute(
         "INSERT OR REPLACE INTO private_clips(uid,expires_at,local)
          VALUES (?1,CASE WHEN ?2>0 THEN unixepoch()+?2 ELSE 0 END,?3)",
@@ -795,7 +796,7 @@ impl Store {
         if let Some((id, mut uid, received_at, newest, local, was_private)) = existing {
             let echoed = clip.source != Source::Here;
             if private && !(echoed && was_private) {
-                mark_private(connection, &uid, clip.keep)?;
+                mark_private(connection, &uid, clip.keep, from_remote_desktop)?;
                 // Text already in the history may have been indexed before it was private.
                 connection
                     .prepare_cached("UPDATE history SET search_text='' WHERE id=?1 AND search_text<>''")?
@@ -857,7 +858,7 @@ impl Store {
             ],
         )?;
         if private {
-            mark_private(connection, &uid, clip.keep)?;
+            mark_private(connection, &uid, clip.keep, from_remote_desktop)?;
         }
         if from_remote_desktop {
             connection.execute("INSERT INTO local_clips(uid) VALUES (?1)", [&uid[..]])?;

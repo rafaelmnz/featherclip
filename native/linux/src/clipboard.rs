@@ -558,6 +558,16 @@ impl CaptureState {
     }
 }
 
+/// Where content comes from, given the marks on its offer. An owner that doesn't answer could
+/// be a RustDesk session, so its content stays on this device; an answer without the mark is
+/// an ordinary copy.
+fn offered_source(offer: Option<Offer>, unmarked: Source) -> Source {
+    match offer {
+        Some(Offer { remote_desktop: false, .. }) => unmarked,
+        _ => Source::RemoteDesktop,
+    }
+}
+
 /// The marks on the current offer; `None` when its owner doesn't answer.
 fn current_offer(wayland: bool, x11: Option<&X11Selection>) -> Option<Offer> {
     if wayland {
@@ -639,12 +649,9 @@ fn read_clipboard(
     let offer = || current_offer(wayland, x11);
     let source = Cell::new(unmarked);
     let exclusion_hint = || {
-        let offer = offer()?;
-        source.set(match offer.remote_desktop {
-            true => Source::RemoteDesktop,
-            false => unmarked,
-        });
-        Some(offer.excluded)
+        let offer = offer();
+        source.set(offered_source(offer, unmarked));
+        offer.map(|offer| offer.excluded)
     };
     if let Some(text) = text {
         if text.len() > MAX_TEXT_BYTES {
@@ -825,6 +832,25 @@ mod tests {
         };
         // New content whose owner can't answer is kept as private text (fail closed).
         assert_eq!(capture.observe(partial, || None), Some(true));
+    }
+
+    #[test]
+    fn only_content_whose_owner_doesnt_answer_counts_as_rustdesks() {
+        let marked = Offer { remote_desktop: true, ..Offer::default() };
+        let password = Offer { excluded: true, ..Offer::default() };
+        for unmarked in [Source::Here, Source::Handoff] {
+            assert_eq!(offered_source(None, unmarked), Source::RemoteDesktop);
+            assert_eq!(offered_source(Some(marked), unmarked), Source::RemoteDesktop);
+            assert_eq!(offered_source(Some(Offer::default()), unmarked), unmarked);
+            assert_eq!(offered_source(Some(password), unmarked), unmarked);
+        }
+        // Copied again from an app that does answer, after something else: an ordinary copy.
+        let (content, other) = (clipboard_digest(Kind::Image, b"a"), clipboard_digest(Kind::Image, b"b"));
+        let mut capture = CaptureState::default();
+        assert_eq!(capture.origin(content, offered_source(None, Source::Here)), Source::RemoteDesktop);
+        for digest in [other, content] {
+            assert_eq!(capture.origin(digest, offered_source(Some(Offer::default()), Source::Here)), Source::Here);
+        }
     }
 
     #[test]

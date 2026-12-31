@@ -548,8 +548,20 @@ fn apply(
                         let clip = received.take().ok_or("Missing clip contents")?;
                         file_changed = kind == Kind::File;
                         // An edit elsewhere can end in text a remote desktop session
-                        // brought here: one clip per content, and the
-                        // brought clip's newer pin moves to it.
+                        // brought here: one clip per content, and the brought clip's
+                        // privacy (with its expiry) and newer pin move to it.
+                        connection.execute(
+                            "INSERT INTO private_clips(uid,expires_at,local)
+                             SELECT ?4,p.expires_at,1
+                             FROM history h JOIN local_clips l ON l.uid=h.uid JOIN private_clips p ON p.uid=h.uid
+                             WHERE h.kind=?1 AND h.fingerprint=?2 AND h.id<>?3
+                             ON CONFLICT(uid) DO UPDATE SET
+                                 expires_at=CASE WHEN expires_at=0 THEN excluded.expires_at
+                                                 WHEN excluded.expires_at=0 THEN expires_at
+                                                 ELSE min(expires_at,excluded.expires_at) END,
+                                 local=max(local,excluded.local)",
+                            params![header.kind, &header.fp[..], row.id, uid],
+                        )?;
                         pinned_here = connection
                             .query_row(
                                 "DELETE FROM history WHERE kind=?1 AND fingerprint=?2 AND id<>?3

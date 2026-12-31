@@ -100,8 +100,9 @@ impl Node {
                     }
                     Event::Clipboard(clip) => {
                         clipboard.lock().unwrap().push(clip.body.clone());
-                        // The platform clipboard watcher sees what was written.
-                        if let Ok(store) = Store::open(&history) {
+                        // The platform clipboard watcher sees what was written. (The app
+                        // writes it marked, so private text isn't recorded as private anew.)
+                        if !clip.private && let Ok(store) = Store::open(&history) {
                             let _ = store.capture(&clip);
                         }
                     }
@@ -602,6 +603,121 @@ fn a_peers_copy_turns_a_remote_desktop_clip_into_an_ordinary_one() -> Result<()>
     wait_until("the edit reaches a", || a.texts() == ["edited words"]);
     wait_until("the pin set on a reaches b", || b.pinned("edited words"));
     assert!(a.pinned("edited words"));
+    let private: i64 = a.store.connection.query_row("SELECT count(*) FROM private_clips", [], |row| row.get(0))?;
+    assert_eq!(private, 0, "ordinary clips stay ordinary");
     assert_quiet(&[&a, &b]);
+    Ok(())
+}
+
+/// Private text a remote desktop session brought here stays private, with its expiry, when an
+/// edit on another device ends in the same text, whichever comes first. The other device's own
+/// clip stays as it is there, also with "Sync private text" on.
+#[test]
+fn an_edit_that_ends_in_brought_private_text_keeps_it_private() -> Result<()> {
+    brought_private_text_and_edits(false)
+}
+
+#[test]
+fn an_edit_that_ends_in_brought_private_text_with_private_sync_on() -> Result<()> {
+    brought_private_text_and_edits(true)
+}
+
+fn brought_private_text_and_edits(private_sync: bool) -> Result<()> {
+    use crate::history::{PRIVATE_MASK, PRIVATE_SYNC};
+    let root = tempfile::tempdir()?;
+    let mut a = Node::new(root.path(), "a")?;
+    let b = Node::new(root.path(), "b")?;
+    a.store.set_preference(PRIVATE_SYNC, private_sync)?;
+    pair(&a, &b);
+    let bring = |node: &Node, text: &str| -> Result<()> {
+        let clip = Clip { source: Source::RemoteDesktop, ..Clip::private_text(text.into(), Some(600)) };
+        node.store.capture(&clip)?;
+        node.devices().changed();
+        Ok(())
+    };
+    let private = |node: &Node| -> Vec<(i64, i64)> {
+        let mut rows = node.store.connection
+            .prepare("SELECT p.expires_at-unixepoch(),p.local FROM private_clips p JOIN history h ON h.uid=p.uid").unwrap();
+        rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(|row| row.unwrap()).collect()
+    };
+    let protected = |node: &Node| {
+        let rows = private(node);
+        rows.len() == 1 && (1..=600).contains(&rows[0].0) && rows[0].1 == 1
+    };
+    let edit = |from: &str, to: &str| -> Result<()> {
+        b.store.edit(b.id_of(from), to.into())?;
+        b.devices().changed();
+        Ok(())
+    };
+
+    // Brought first, then the edit.
+    b.copy("draft one")?;
+    wait_until("the draft on a", || a.texts() == ["draft one"]);
+    bring(&a, "same secret")?;
+    a.store.connection.execute("UPDATE private_clips SET expires_at=unixepoch()+300", [])?;
+    edit("draft one", "same secret")?;
+    wait_until("one clip on a", || a.texts() == [PRIVATE_MASK]);
+    assert!(protected(&a) && private(&a)[0].0 <= 300, "the expiry it had: {:?}", private(&a));
+    assert!(a.store.search("secret", None)?.is_empty());
+    assert_eq!(b.texts(), ["same secret"], "an ordinary clip where it was written");
+    assert!(private(&b).is_empty());
+    // Later changes from the other device, and a restart, leave it private.
+    b.store.toggle_pin(b.id_of("same secret"))?;
+    b.devices().changed();
+    let pinned = |node: &Node| -> bool {
+        node.store.connection.query_row("SELECT max(favorite) FROM history", [], |row| row.get(0)).unwrap()
+    };
+    wait_until("the pin on a", || pinned(&a));
+    assert!(protected(&a));
+    b.store.toggle_pin(b.id_of("same secret"))?;
+    b.devices().changed();
+    wait_until("unpinned on a", || !pinned(&a));
+    a.stop();
+    a.start()?;
+    b.copy("marker")?;
+    wait_until("the marker on a", || a.texts().len() == 2);
+    assert!(protected(&a) && a.store.search("secret", None)?.is_empty());
+    // Its time is up: gone here for good, still there where it was written.
+    a.store.connection.execute("UPDATE private_clips SET expires_at=unixepoch()-1", [])?;
+    assert_eq!(a.store.remove_expired()?, ["same secret"]);
+    a.devices().changed();
+    assert_quiet(&[&a, &b]);
+    assert_eq!((a.texts(), b.texts().len()), (vec!["marker".to_owned()], 2));
+
+    // The edit first, then brought.
+    edit("marker", "second secret")?;
+    wait_until("the edit on a", || a.texts() == ["second secret"]);
+    bring(&a, "second secret")?;
+    assert_eq!(a.texts(), [PRIVATE_MASK]);
+    assert!(protected(&a) && a.store.search("secret", None)?.is_empty());
+    assert_quiet(&[&a, &b]);
+    assert!(private(&b).is_empty() && b.texts().contains(&"second secret".to_owned()));
+    // Changed here afterwards, or timed out: the other device's clip stays.
+    a.store.toggle_pin(a.store.search("", None)?[0].id)?;
+    a.devices().changed();
+    b.copy("third marker")?;
+    wait_until("the third marker on a", || a.texts().len() == 2);
+    assert!(private(&b).is_empty() && b.texts().contains(&"second secret".to_owned()));
+
+    // Brought and pinned, then the edit; and the same text sent as a new clip.
+    bring(&a, "third secret")?;
+    let id = a.store.connection.query_row("SELECT id FROM history WHERE body='third secret'", [], |row| row.get(0))?;
+    a.store.toggle_pin(id)?;
+    bring(&a, "fourth secret")?;
+    edit("third marker", "third secret")?;
+    b.copy("fourth secret")?;
+    wait_until("both on a", || a.texts() == [PRIVATE_MASK; 3]);
+    assert_quiet(&[&a, &b]);
+    assert_eq!(private(&a).iter().filter(|(_, local)| *local == 1).count(), 3, "{:?}", private(&a));
+    assert!(private(&b).is_empty(), "ordinary clips there");
+    a.store.connection.execute("UPDATE private_clips SET expires_at=unixepoch()-1", [])?;
+    a.store.remove_expired()?;
+    a.devices().changed();
+    b.copy("last marker")?;
+    wait_until("the last marker on a", || a.texts().contains(&"last marker".to_owned()));
+    assert_quiet(&[&a, &b]);
+    for text in ["second secret", "third secret", "fourth secret"] {
+        assert!(b.texts().contains(&text.to_owned()), "{text} stays on b");
+    }
     Ok(())
 }

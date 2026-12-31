@@ -149,10 +149,15 @@ private text that never left the device writes only a local tombstone.
 
 Copies brought by other software (`history.rs` `Source`, set by each OS layer from the
 clipboard formats):
-- **RustDesk** puts `dyn.com.rustdesk.owner` next to what it copies. A new clip goes into
+- **RustDesk** puts `dyn.com.rustdesk.owner` next to what it copies. On X11 the owner is asked
+  for its formats (twice, 650 ms in all); content whose owner doesn't answer is treated as
+  RustDesk's, an answer without the mark as an ordinary copy. A new clip goes into
   `local_clips` and stays out of `changes` when it is pinned, edited, pasted, dragged or
-  cleaned up. Content that is already in the history is left alone. The same content copied
+  cleaned up. Content that is already in the history is left alone (private text makes it private). The same content copied
   normally (Copy in the clip's menu included), or sent by a peer, makes it an ordinary clip with the shared content-derived `uid`.
+  Private text it brought never syncs, whatever "Sync private text" says, and stays private here, with its expiry, when
+  it is copied normally or a peer's clip has or gets the same text (a private peer clip brings its own expiry); the
+  peer's own clip stays as it is.
 - **Universal Clipboard** (`com.apple.is-remote-clipboard`, macOS) is recorded and synced like
   any copy, except when the clip is already there: then it is an echo, and nothing changes.
 - On Linux, what the clipboard holds when FeatherClip starts is treated the same way, and the

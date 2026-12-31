@@ -7,7 +7,7 @@
 - Libraries were updated to their latest versions on every platform, which closes several published security issues in the encryption and data-reading libraries. FeatherClip keeps syncing with devices on earlier versions.
 - Paste with a number: hold Ctrl (⌘ on a Mac) in the history window and every clip that is fully visible shows a number, up to 9; press the number to paste that clip. Numbers that no clip shows do nothing. Plain digits still type in the search field.
 - Mac and Windows: pasting waits until the app you came from is really in front again, instead of a fixed moment, so on a busy computer the paste isn't lost and doesn't go to another app. On Windows it waits for that very window or one of its dialogs. If it doesn't come back within a second, the clip stays on the clipboard and a short message by the menu bar or taskbar icon says so.
-- Copies made in a RustDesk remote session stay in this computer's history and are no longer sent to your other devices.
+- Copies made in a RustDesk remote session stay in this computer's history and are no longer sent to your other devices. On Linux, a copy whose app doesn't say in time where it came from stays on this computer too.
 - Mac: a copy that comes back through Universal Clipboard no longer moves the clip to the top or syncs it again.
 - Mac: FeatherClip gives memory back after the history closes.
 - Desktop: forgetting a paired device asks first.
