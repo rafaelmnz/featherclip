@@ -14,13 +14,15 @@ Rust with no Electron, no web view and no Java runtime on the desktop.
   filter by kind; the text in images is recognized, so screenshots are searchable too.
 - **Opens where you work.** Win+V on Windows, Super+V on Linux, hold ⌘V on macOS, or the
   tray / top-bar icon. Pick a clip and it's pasted into the app you were in. Drag clips
-  out into other apps.
+  out into other apps. Or hold Ctrl (⌘ on a Mac) and press the number a clip shows.
+- **Pinned clips are safe.** Deleting or cutting one asks first.
 - **Syncs with no server.** Pair two devices by typing an 8-character code or scanning a QR
   code. Pair A with B and later B with C, and A and C find each other too. On the same
   network devices talk directly; elsewhere they connect peer to peer over the internet.
 - **Careful with passwords.** Text that password managers mark as private is hidden in
   the history, never indexed, kept on this device unless you allow syncing it, and
-  removed after 1 minute, 5 minutes, 1 hour, 1 day, or kept, as you choose.
+  removed after 1 minute, 5 minutes, 1 hour, 1 day, or kept, as you choose. Copies made in
+  a RustDesk remote session stay on that computer.
 - **One-time codes on Android.** Optional: when a text message brings a sign-in code,
   FeatherClip copies just the code and clears it after 10 minutes.
 - **Emoji and symbol pickers**, searchable by name, with a "Most recent" row.

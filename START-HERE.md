@@ -6,7 +6,7 @@ This repository holds the complete source of every app, the build and packaging 
 and the notes needed to continue the work or rebuild everything from scratch. Only the
 signing keys are left out.
 
-Current release: **0.9.3** (2026-12-08; GitHub release `v0.9.3` has every package).
+Current release: **0.9.4** (2026-12-30; GitHub release `v0.9.4` has every package).
 
 ## 1. Read in this order
 
@@ -55,7 +55,7 @@ Current release: **0.9.3** (2026-12-08; GitHub release `v0.9.3` has every packag
   are checked with real renders (`./build/preview.sh`, `FEATHERCLIP_SNAPSHOTS`), and
   behaviour on real devices. Say plainly what was and wasn't checked.
 
-## 3. State (0.9.3)
+## 3. State (0.9.4)
 
 | Platform | State |
 |---|---|
@@ -63,6 +63,10 @@ Current release: **0.9.3** (2026-12-08; GitHub release `v0.9.3` has every packag
 | macOS 14+ (Apple silicon) | Released `.dmg`, self-signed ("FeatherClip Dev"). Developer ID signing and notarization need the owner's Apple account |
 | Windows 11 | Released for Arm64 (tested on the Book4 Edge) and x64 (built and packaged, not yet run on an Intel/AMD PC). Not code-signed |
 | Android 12+ | Released arm64 APK (owner's keystore). Tested on emulators and the owner's phone |
+
+New in 0.9.4: a question before a pinned clip is deleted, free scrolling and pasting by number
+in the history window, and RustDesk copies that stay on their computer (`REVIEW.md` §4). GNOME
+loads the updated Shell extension after the next login.
 
 New in 0.9.2: a notification sound picker on every platform (sounds generated in
 `core/src/sound.rs`, default Low duet), and the Linux history slide animated by GNOME Shell

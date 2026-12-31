@@ -73,7 +73,7 @@ Every platform's build steps and the exact tool versions: `BUILDING.md`. Release
 
 ### 0.9.4: pinned clips, scrolling, number keys, paste timing, remote copies, Mac memory, libraries
 
-Not released yet. The sync protocol and wire format are unchanged. The database gains one table (`local_clips`), created on opening. The tables describe the checks of each part before they were combined. The owner tested this build on Windows and reported it working.
+The sync protocol and wire format are unchanged. The database gains one table (`local_clips`), created on opening. The tables describe the checks of each part before they were combined. The owner tested this build on Windows and reported it working.
 
 #### Asking before a pinned clip is deleted or cut
 
